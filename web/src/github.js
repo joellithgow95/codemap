@@ -14,6 +14,7 @@ import {
   wantsText,
 } from './parse.js'
 import { guideFromComment } from './guide.js'
+import { isMarkdownPath } from './markdown.js'
 
 const API = 'https://api.github.com'
 const RAW = 'https://raw.githubusercontent.com'
@@ -109,6 +110,23 @@ export async function listPulls(spec, token = '') {
   return pulls.map((p) => ({ number: p.number, title: p.title, author: p.user?.login ?? 'unknown', draft: p.draft, updated: p.updated_at }))
 }
 
+// The PR's whole diff against its base for markdown files only (the READ tab marks changes with
+// it, so a spec PR reads as one document rather than commit by commit). Best effort: a PR with
+// more than 300 files, or an unreadable list, just falls back to per-commit patches.
+async function fetchPullMarkdownPatches(ctx, number) {
+  const patches = {}
+  try {
+    for (let page = 1; page <= 3; page++) {
+      const files = await api(ctx, `/repos/${ctx.owner}/${ctx.repo}/pulls/${number}/files?per_page=100&page=${page}`)
+      for (const f of files) if (isMarkdownPath(f.filename) && f.patch) patches[f.filename] = f.patch
+      if (files.length < 100) break
+    }
+  } catch {
+    // Rate limit or no access: per-commit patches still work.
+  }
+  return patches
+}
+
 // A PR's guide, if a comment carries one (see GUIDE_MARKER). This is the ephemeral half of the
 // hybrid: CI or a person posts it, nothing is committed. Anyone who can comment can post one, so
 // the caller shows who wrote it. Newest comment wins. Failure is never fatal.
@@ -143,6 +161,7 @@ export async function loadGithub(spec, { token = '', commitLimit = 50, onProgres
     ref = `PR #${pr.number}`
     listed = (await api(ctx, `/repos/${ctx.owner}/${ctx.repo}/pulls/${pr.number}/commits?per_page=100`)).reverse().slice(0, commitLimit)
     if (!listed.length) throw new GithubError(`PR #${pr.number} has no commits.`)
+    pull.patches = await fetchPullMarkdownPatches(ctx, pr.number)
   } else {
     onProgress('commit list', 0, 1)
     listed = await api(ctx, `/repos/${ctx.owner}/${ctx.repo}/commits?sha=${encodeURIComponent(ref)}&per_page=${Math.min(commitLimit, 100)}`)

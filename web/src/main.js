@@ -13,6 +13,7 @@ import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 import { LANG_COLORS, buildModel, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
 import { feedbackUrl } from './feedback.js'
 import { highlightLines } from './highlight.js'
+import { isMarkdownPath, renderMarkdown } from './markdown.js'
 import { extractSymbols, parsesSymbols } from './parse.js'
 import { GithubError, fetchPullGuide, fetchText, listPulls, loadGithub, parseRepoSpec } from './github.js'
 import { GUIDE_FILE, commitIndexOf, parseGuide, splitAnchor, validateGuide } from './guide.js'
@@ -1214,9 +1215,117 @@ function renderPanel() {
   $('panel-meta').innerHTML = `<span><b>${file.lang}</b></span><span><b>${file.cur?.loc ?? 0}</b> lines</span><span><b>${file.events.length}</b> commits</span><span><span class="add">+${add}</span> <span class="del">−${del}</span></span><span>${esc(authors)}</span>${file.cur && file.cur.status !== 'clean' ? `<span class="mod">${file.cur.status.toUpperCase()}</span>` : ''}${file.deleted ? '<span class="del">DELETED</span>' : ''}`
   document.querySelectorAll('#panel-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab))
   const body = $('panel-body')
-  if (state.tab === 'code') body.replaceChildren(codeView(file))
+  // Markdown files get a READ tab (rendered, with the diff marked). Opening one lands there; the
+  // tab is remembered per session once the user picks another.
+  const md = isMarkdownPath(file.path)
+  $('tab-read').hidden = !md
+  if (!md && state.tab === 'read') state.tab = 'code'
+  if (md && state.mdFile !== file) {
+    state.mdFile = file
+    if (state.tab === 'code') state.tab = 'read'
+  }
+  document.querySelectorAll('#panel-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab))
+  if (state.tab === 'read') body.replaceChildren(readView(file))
+  else if (state.tab === 'code') body.replaceChildren(codeView(file))
   else if (state.tab === 'history') body.replaceChildren(historyView(file))
   else body.replaceChildren(symbolsView(file))
+}
+
+// Rendered markdown with changes marked. Patch source: the PR's whole diff when this is a PR load
+// (SCOPE = PR), else the selected commit's patch for the file.
+const md = { scope: 'pr', only: false, folded: new Set() }
+function readView(file) {
+  const wrap = document.createElement('div')
+  wrap.className = 'md-wrap'
+  if (file.cur?.text == null && remoteFetch && file.cur && !file.cur.binary) {
+    wrap.innerHTML = '<div class="list-row dim">loading from GitHub…</div>'
+    remoteFetch(file.cur).then(() => state.selected === file && renderPanel())
+    return wrap
+  }
+  if (file.cur?.text == null) {
+    wrap.innerHTML = `<div class="list-row dim">${file.deleted ? 'File no longer exists — see HISTORY for its last diffs.' : 'No text embedded.'}</div>`
+    return wrap
+  }
+  const prPatch = model.data.pull?.patches?.[file.path]
+  const commitPatch = file.events.find((ev) => ev.commit === state.k)?.patch.patch
+  const usePr = prPatch !== undefined && (md.scope === 'pr' || commitPatch === undefined)
+  const { html, changes } = renderMarkdown(file.cur.text, usePr ? prPatch : commitPatch)
+  const bar = document.createElement('div')
+  bar.className = 'md-bar'
+  const btn = (label, on, fn, title = '') => {
+    const b = document.createElement('button')
+    b.className = `chip ${on ? 'on' : ''}`
+    b.textContent = label
+    b.title = title
+    b.onclick = fn
+    return b
+  }
+  const count = document.createElement('span')
+  count.className = 'md-count dim'
+  count.textContent = changes ? `${changes} change${changes === 1 ? '' : 's'}` : 'no changes here'
+  bar.append(count)
+  let cur = -1
+  const jump = (d) => {
+    const marks = [...wrap.querySelectorAll('.md-b.chg, .md-b.gone')].filter((e) => e.offsetParent)
+    if (!marks.length) return
+    cur = (cur + d + marks.length) % marks.length
+    marks[cur].scrollIntoView({ block: 'center', behavior: 'smooth' })
+    marks[cur].classList.add('flash')
+    setTimeout(() => marks[cur]?.classList.remove('flash'), 1200)
+    count.textContent = `${cur + 1} / ${marks.length}`
+  }
+  bar.append(btn('▲', false, () => jump(-1), 'previous change'), btn('▼', false, () => jump(1), 'next change'))
+  bar.append(btn('CHANGES ONLY', md.only, () => ((md.only = !md.only), renderPanel())))
+  if (prPatch !== undefined && commitPatch !== undefined) {
+    bar.append(btn(usePr ? 'WHOLE PR' : 'THIS COMMIT', false, () => ((md.scope = usePr ? 'commit' : 'pr'), renderPanel()), 'switch which diff is marked'))
+  }
+  bar.append(btn('FOLD', false, () => {
+    const heads = [...wrap.querySelectorAll('.md-b[data-t=h]')]
+    const all = heads.every((h) => h.classList.contains('folded'))
+    heads.forEach((h) => h.classList.toggle('folded', !all))
+    applyFolds()
+  }, 'fold or unfold every section'))
+  const doc = document.createElement('div')
+  doc.className = `md ${md.only ? 'only' : ''}`
+  doc.innerHTML = html
+  wrap.append(bar, doc)
+
+  // Hide blocks under a folded heading (until a heading of the same or higher level), and in
+  // CHANGES ONLY mode hide unchanged blocks, keeping headings that lead to a change.
+  function applyFolds() {
+    const kids = [...doc.children]
+    let foldLevel = 0
+    let hide = false
+    kids.forEach((el, i) => {
+      const isH = el.dataset.t === 'h'
+      const level = isH ? Number(el.dataset.level) : 0
+      if (foldLevel && isH && level <= foldLevel) foldLevel = 0
+      hide = foldLevel > 0
+      if (isH && el.classList.contains('folded') && !foldLevel) foldLevel = level
+      let show = !hide
+      if (md.only && show) {
+        const changed = el.classList.contains('chg') || el.classList.contains('gone')
+        if (isH) {
+          let j = i + 1
+          let lead = false
+          for (; j < kids.length; j++) {
+            if (kids[j].dataset.t === 'h' && Number(kids[j].dataset.level) <= level) break
+            if (kids[j].classList.contains('chg') || kids[j].classList.contains('gone')) lead = true
+          }
+          show = changed || lead
+        } else show = changed
+      }
+      el.hidden = !show
+    })
+  }
+  doc.onclick = (e) => {
+    const h = e.target.closest('.md-b[data-t=h]')
+    if (!h) return
+    h.classList.toggle('folded')
+    applyFolds()
+  }
+  applyFolds()
+  return wrap
 }
 
 function codeView(file) {

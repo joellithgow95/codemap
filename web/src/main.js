@@ -580,6 +580,75 @@ function placeSpotTags() {
   })
 }
 
+// File name tags: with no hover on a touch screen, the way to find a file is to read the blocks.
+// Once the camera is close enough, the nearest files in view get their name over the tower. A small
+// pool of labels is reused (a repo can have thousands of files) and a greedy screen-space pass drops
+// any tag that would sit on top of a nearer one.
+const NAME_TAGS = 40
+const nameTags = Array.from({ length: NAME_TAGS }, () => {
+  const el = document.createElement('div')
+  el.className = 'label name'
+  const obj = new CSS2DObject(el)
+  obj.visible = false
+  scene.add(obj)
+  return { el, obj, file: null }
+})
+const _tagPos = new THREE.Vector3()
+let tagTick = 0
+function updateNameTags() {
+  if (tagTick++ % 4) return
+  const hide = () => nameTags.forEach((t) => ((t.obj.visible = false), (t.file = null)))
+  // Perspective: judged per file by its own distance (zooming toward the cursor leaves the orbit
+  // target far away). Orthographic has no distance, so the view's span stands in.
+  const ortho = camera.isOrthographicCamera
+  if (state.view === 'graph' || (ortho && ORTHO_HALF / camera.zoom >= city.size * 0.4)) return hide()
+  const reach2 = (city.size * 1.2) ** 2
+  const cov = covered() // keep tags out from under the dock, timeline and file panel
+  // The label layer paints over the HUD, so skip any tag that would land on a visible HUD box.
+  const huds = ['hud-tree', 'hud-views', 'hud-camera', 'hud-legend', 'hud-timeline', 'guide']
+    .map((id) => $(id))
+    .filter((e) => e && e.getClientRects().length)
+    .map((e) => e.getBoundingClientRect())
+  const spot = new Set(spotTags.map((t) => t.file))
+  const halfW = innerWidth / 2
+  const halfH = innerHeight / 2
+  const cand = []
+  files.forEach((file) => {
+    if (!file.exists || file === state.selected || spot.has(file) || !inFocus(file.path)) return
+    const p = currentPosition(file)
+    p.y += 1.2
+    const d2 = p.distanceToSquared(camera.position)
+    if (!ortho && d2 > reach2) return
+    if (!ortho && d2 > reach2) return
+    _tagPos.copy(p).project(camera)
+    if (_tagPos.z > 1 || Math.abs(_tagPos.x) > 1 || Math.abs(_tagPos.y) > 1) return
+    const px = (_tagPos.x + 1) * halfW
+    const py = (1 - _tagPos.y) * halfH
+    if (px < 40 || px > innerWidth - cov.right - 40 || py < cov.top + 12 || py > innerHeight - cov.bottom - 12) return
+    if (huds.some((r) => px > r.left - 30 && px < r.right + 30 && py > r.top - 8 && py < r.bottom + 8)) return
+    cand.push({ file, p, d2, sx: px, sy: py })
+  })
+  cand.sort((a, b) => a.d2 - b.d2)
+  const taken = []
+  let n = 0
+  for (const c of cand) {
+    if (n >= NAME_TAGS) break
+    const name = c.file.path.split('/').at(-1)
+    const w = name.length * 6.5 + 12
+    const hit = taken.some((r) => Math.abs(r.sx - c.sx) < (r.w + w) / 2 && Math.abs(r.sy - c.sy) < 16)
+    if (hit) continue
+    taken.push({ sx: c.sx, sy: c.sy, w })
+    const t = nameTags[n++]
+    if (t.file !== c.file) {
+      t.file = c.file
+      t.el.textContent = name
+    }
+    t.obj.position.copy(c.p)
+    t.obj.visible = true
+  }
+  for (; n < NAME_TAGS; n++) (nameTags[n].obj.visible = false), (nameTags[n].file = null)
+}
+
 function refreshSelection() {
   const file = state.selected
   beam.visible = selLabel.visible = !!file
@@ -909,10 +978,63 @@ function pickAt(x, y) {
   return raycaster.intersectObjects(pickables(), false)[0]?.object.userData.file ?? null
 }
 
+// File panel size. Phone: a bottom sheet that snaps to peek / half / full by dragging the grip (or
+// double-tapping it); a markdown file opens tall because reading is the whole point, until the user
+// has picked a height themselves. Desktop: the grip on the left edge drags the width.
+const SHEET_SNAPS = [0.34, 0.62, 0.9]
+const sheet = { frac: SHEET_SNAPS[1], picked: false }
+function setSheet(frac) {
+  sheet.frac = frac
+  const el = $('panel')
+  el.style.setProperty('--panel-h', `${Math.round(frac * 100)}vh`)
+  el.classList.toggle('peek', frac <= SHEET_SNAPS[0] + 0.01)
+}
+function initPanelResize() {
+  const el = $('panel')
+  const grip = $('panel-grip')
+  let drag = null
+  grip.addEventListener('pointerdown', (e) => {
+    grip.setPointerCapture(e.pointerId)
+    drag = { phone: phoneMq.matches, moved: false }
+    el.classList.add('dragging')
+    e.preventDefault()
+  })
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return
+    drag.moved = true
+    if (drag.phone) {
+      setSheet(Math.min(0.95, Math.max(0.2, (innerHeight - e.clientY) / innerHeight)))
+    } else {
+      document.documentElement.style.setProperty('--panel-w', `${Math.round(Math.min(innerWidth * 0.8, Math.max(320, innerWidth - e.clientX)))}px`)
+    }
+  })
+  const end = () => {
+    if (!drag) return
+    el.classList.remove('dragging')
+    if (drag.phone && drag.moved) {
+      const near = SHEET_SNAPS.reduce((a, b) => (Math.abs(b - sheet.frac) < Math.abs(a - sheet.frac) ? b : a))
+      setSheet(near)
+      sheet.picked = true
+    }
+    drag = null
+  }
+  grip.addEventListener('pointerup', end)
+  grip.addEventListener('pointercancel', end)
+  grip.addEventListener('dblclick', () => {
+    if (phoneMq.matches) {
+      const i = SHEET_SNAPS.findIndex((f) => Math.abs(f - sheet.frac) < 0.02)
+      setSheet(SHEET_SNAPS[(i + 1) % SHEET_SNAPS.length])
+      sheet.picked = true
+    } else document.documentElement.style.removeProperty('--panel-w')
+  })
+}
+initPanelResize()
+
 function select(file, { focus = false } = {}) {
   state.selected = file
   if (file) {
     renderPanel()
+    if (phoneMq.matches && !sheet.picked) setSheet(state.tab === 'read' ? SHEET_SNAPS[2] : SHEET_SNAPS[1])
     $('panel').classList.remove('closed')
     document.body.classList.add('panel-open')
     setPop('')
@@ -1872,7 +1994,7 @@ function resize() {
 // (file panel, guide, or just the timeline).
 const phoneMq = matchMedia('(max-width: 720px)')
 function covered() {
-  if (!phoneMq.matches) return { right: state.selected ? Math.min(innerWidth * 0.46, 760) : 0, top: 0, bottom: 0 }
+  if (!phoneMq.matches) return { right: state.selected ? $('panel').offsetWidth : 0, top: 0, bottom: 0 }
   const sheet = state.selected ? $('panel') : !$('guide').hidden ? $('guide') : $('hud-timeline')
   const bottom = state.selected ? $('panel').offsetHeight : innerHeight - sheet.getBoundingClientRect().top
   return { right: 0, top: $('hud-dock').getBoundingClientRect().bottom, bottom }
@@ -1979,6 +2101,7 @@ function frame() {
     beam.material.opacity = 0.4 + 0.4 * Math.sin(time * 3)
   }
   if (spotTags.length) placeSpotTags()
+  updateNameTags()
 
   dust.rotation.y += dt * 0.01
   updateDistricts(ease)

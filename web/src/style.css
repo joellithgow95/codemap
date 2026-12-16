@@ -144,7 +144,7 @@ body.panel-open #hud-timeline { right: calc(var(--panel-w) + 16px); }
 .md-li .mk.task.done { color: var(--green); }
 .md-tablewrap { overflow-x: auto; margin: 0.5em 0; }
 .md table { border-collapse: collapse; font-size: 12px; }
-.md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; min-width: 7ch; overflow-wrap: normal; word-break: normal; } /* .md breaks anywhere, which squeezed narrow columns to a letter; cells keep words whole and the wrap scrolls */
 .md tr.ins td, .md tr.ins th { background: rgba(57, 255, 136, 0.14); }
 .patch .l { padding: 0 10px; white-space: pre; }
 .patch .a { background: rgba(57, 255, 136, 0.12); color: var(--green); }
@@ -306,8 +306,9 @@ body.panel-open #guide { left: calc((100vw - var(--panel-w)) / 2); }
   #guide-nav { padding: 4px 8px; }
   #guide-nav .chip { min-width: 84px; }
 
-  /* The file panel: a bottom sheet instead of a right-hand column. */
-  #panel { --panel-h: 62vh; top: auto; left: 0; right: 0; bottom: 0; width: auto; height: var(--panel-h); border-left: 0; border-top: 1px solid var(--cyan); box-shadow: 0 -10px 40px rgba(0, 240, 255, 0.12); padding-bottom: var(--safe-b); }
+  /* The file panel: a bottom sheet instead of a right-hand column. Its height stops under the dock
+     (top 54px + buttons) so the two never overlap, whatever the snap. */
+  #panel { --panel-h: 62vh; top: auto; left: 0; right: 0; bottom: 0; width: auto; height: min(var(--panel-h), calc(100dvh - 104px)); border-left: 0; border-top: 1px solid var(--cyan); box-shadow: 0 -10px 40px rgba(0, 240, 255, 0.12); padding-bottom: var(--safe-b); }
   #panel.closed { transform: translateY(105%); }
   /* The grip is a pill you drag (snaps to peek / half / full); head, meta, tabs and the markdown
      bar are squeezed so the text gets the height. */

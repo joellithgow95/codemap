@@ -979,9 +979,9 @@ function pickAt(x, y) {
 }
 
 // File panel size. Phone: a bottom sheet that snaps to peek / half / full by dragging the grip (or
-// double-tapping it); a markdown file opens tall because reading is the whole point, until the user
+// double-tapping it); a markdown file opens at 72% (the scene stays visible above it), until the user
 // has picked a height themselves. Desktop: the grip on the left edge drags the width.
-const SHEET_SNAPS = [0.34, 0.62, 0.9]
+const SHEET_SNAPS = [0.34, 0.55, 0.72, 0.9]
 const sheet = { frac: SHEET_SNAPS[1], picked: false }
 function setSheet(frac) {
   sheet.frac = frac

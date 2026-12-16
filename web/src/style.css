@@ -6,6 +6,7 @@
   --green: #39ff88;
   --red: #ff3b5c;
   --ice: #bfefff;
+  --panel-w: min(46vw, 760px); /* the file panel's width; dragging its grip overrides it */
   --line: rgba(0, 240, 255, 0.28);
   --panel: rgba(4, 12, 22, 0.86);
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
@@ -27,7 +28,7 @@ kbd { border: 1px solid var(--line); padding: 0 4px; border-radius: 2px; font: i
 .brand span, h1 span { color: var(--magenta); }
 
 #hud-views { position: fixed; top: 14px; right: 16px; display: flex; flex-direction: column; gap: 4px; align-items: stretch; width: 150px; transition: right 0.25s; }
-body.panel-open #hud-views { right: calc(min(46vw, 760px) + 16px); }
+body.panel-open #hud-views { right: calc(var(--panel-w) + 16px); }
 #hud-views button { text-align: left; }
 .group-label { color: var(--magenta); font-size: 10px; letter-spacing: 0.2em; margin-top: 8px; }
 #view-buttons, #lens-buttons { display: flex; flex-direction: column; gap: 3px; }
@@ -54,7 +55,7 @@ body.panel-open #hud-views { right: calc(min(46vw, 760px) + 16px); }
 /* Click-through so the canvas under #gizmo gets the axis clicks; only the buttons take pointer input. */
 #hud-camera { position: fixed; right: 16px; bottom: 88px; display: flex; align-items: flex-end; gap: 8px; transition: right 0.25s; pointer-events: none; }
 #camera-buttons { pointer-events: auto; }
-body.panel-open #hud-camera { right: calc(min(46vw, 760px) + 16px); }
+body.panel-open #hud-camera { right: calc(var(--panel-w) + 16px); }
 #camera-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; background: var(--panel); border: 1px solid var(--line); padding: 6px; }
 #camera-buttons .chip { padding: 3px 6px; font-size: 10px; text-align: left; }
 #camera-buttons #cam-reset, #cam-hint { grid-column: span 2; }
@@ -68,7 +69,7 @@ body.panel-open #hud-camera { right: calc(min(46vw, 760px) + 16px); }
 #hud-legend i { width: 10px; height: 10px; display: inline-block; box-shadow: 0 0 6px currentColor; background: currentColor; }
 
 #hud-timeline { position: fixed; left: 16px; right: 16px; bottom: 14px; height: 60px; display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); padding: 8px 12px; transition: right 0.25s; }
-body.panel-open #hud-timeline { right: calc(min(46vw, 760px) + 16px); }
+body.panel-open #hud-timeline { right: calc(var(--panel-w) + 16px); }
 #timeline-track { position: relative; flex: 1; height: 100%; display: flex; align-items: center; }
 #timeline { width: 100%; accent-color: var(--cyan); }
 #ticks { position: absolute; left: 0; right: 0; top: 0; height: 12px; pointer-events: none; }
@@ -86,11 +87,16 @@ body.panel-open #hud-timeline { right: calc(min(46vw, 760px) + 16px); }
 .label { color: var(--cyan); font-size: 10px; letter-spacing: 0.12em; text-shadow: 0 0 6px #000, 0 0 6px #000; white-space: nowrap; opacity: 0.85; }
 .label.dir { color: var(--magenta); font-size: 11px; pointer-events: auto; cursor: pointer; }
 .label.dir:hover, .label.dir.hot { color: #fff; text-shadow: 0 0 8px var(--magenta); }
+.label.name { color: #fff; background: rgba(3, 10, 20, 0.7); padding: 0 4px; border-radius: 2px; font-size: 10px; letter-spacing: 0.04em; opacity: 0.95; pointer-events: none; transform: translateY(-4px); }
 .label.spot, #up-button { display: none; } /* phone-only, see the 720px block */
 .label.sel { color: #fff; font-size: 12px; opacity: 1; text-shadow: 0 0 8px var(--cyan); }
 
-#panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(46vw, 760px); background: var(--panel); border-left: 1px solid var(--cyan); box-shadow: -10px 0 40px rgba(0, 240, 255, 0.12); display: flex; flex-direction: column; transition: transform 0.25s; z-index: 10; backdrop-filter: blur(6px); }
+#panel { position: fixed; top: 0; right: 0; bottom: 0; width: var(--panel-w); background: var(--panel); border-left: 1px solid var(--cyan); box-shadow: -10px 0 40px rgba(0, 240, 255, 0.12); display: flex; flex-direction: column; transition: transform 0.25s; z-index: 10; backdrop-filter: blur(6px); }
 #panel.closed { transform: translateX(105%); }
+#panel.dragging { transition: none; }
+/* Desktop: a strip on the left edge resizes the column; the phone block turns it into a sheet grip. */
+#panel-grip { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: ew-resize; z-index: 3; touch-action: none; }
+#panel-grip:hover, #panel.dragging #panel-grip { background: rgba(0, 240, 255, 0.35); }
 #panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 #panel-path { flex: 1; color: var(--cyan); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #panel-meta { padding: 6px 12px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -209,7 +215,7 @@ a.chip { text-decoration: none; display: block; }
 .note { margin-top: 6px; font-size: 10px; }
 
 #guide { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); width: min(540px, calc(100vw - 720px)); min-width: 320px; max-height: 38vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--magenta); box-shadow: 0 0 18px rgba(255, 43, 214, 0.18); z-index: 9; transition: left 0.25s; }
-body.panel-open #guide { left: calc((100vw - min(46vw, 760px)) / 2); }
+body.panel-open #guide { left: calc((100vw - var(--panel-w)) / 2); }
 #guide-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 #guide-title { color: var(--magenta); letter-spacing: 0.08em; }
 #guide-src { font-size: 10px; margin-top: 2px; overflow-wrap: anywhere; }
@@ -301,12 +307,24 @@ body.panel-open #guide { left: calc((100vw - min(46vw, 760px)) / 2); }
   #guide-nav .chip { min-width: 84px; }
 
   /* The file panel: a bottom sheet instead of a right-hand column. */
-  #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 62vh; border-left: 0; border-top: 1px solid var(--cyan); box-shadow: 0 -10px 40px rgba(0, 240, 255, 0.12); padding-bottom: var(--safe-b); }
+  #panel { --panel-h: 62vh; top: auto; left: 0; right: 0; bottom: 0; width: auto; height: var(--panel-h); border-left: 0; border-top: 1px solid var(--cyan); box-shadow: 0 -10px 40px rgba(0, 240, 255, 0.12); padding-bottom: var(--safe-b); }
   #panel.closed { transform: translateY(105%); }
+  /* The grip is a pill you drag (snaps to peek / half / full); head, meta, tabs and the markdown
+     bar are squeezed so the text gets the height. */
+  #panel-grip { left: 0; right: 0; top: 0; bottom: auto; width: auto; height: 22px; cursor: ns-resize; background: none !important; display: flex; align-items: center; justify-content: center; }
+  #panel-grip::before { content: ''; width: 44px; height: 4px; border-radius: 2px; background: var(--cyan); opacity: 0.6; }
+  #panel-head { padding: 18px 8px 4px 10px; }
+  #panel-meta { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; gap: 10px; padding: 3px 10px; font-size: 10px; scrollbar-width: none; }
+  #panel-tabs button { min-height: 32px; padding: 2px; font-size: 11px; }
+  #panel-close { min-height: 32px; min-width: 40px; }
+  #panel.peek #panel-meta { display: none; }
+  .md-bar { flex-wrap: nowrap; overflow-x: auto; padding: 3px 8px; gap: 4px; scrollbar-width: none; }
+  .md-bar .chip { flex: none; white-space: nowrap; }
+  .md-bar .md-count { margin-right: auto; white-space: nowrap; padding-right: 6px; }
   #panel-path { font-size: 12px; }
   .code { font-size: 11px; }
   .md { font-size: 14px; padding: 6px 12px 60px; }
-  .md-bar .chip { min-height: 34px; }
+  .md-bar .chip { min-height: 30px; padding: 2px 8px; }
   .list-row { padding: 10px 12px; }
 
   /* A tap selects and opens the panel, so the hover card would only cover the map. */

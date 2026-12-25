@@ -18,6 +18,7 @@ LANGS = {
     ".py": "python",
     ".js": "javascript",
     ".ts": "typescript",
+    ".swift": "swift",
     ".html": "html",
     ".css": "css",
     ".yaml": "yaml",

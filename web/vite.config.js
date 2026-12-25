@@ -63,5 +63,11 @@ const rescan = () => ({
 
 export default defineConfig(({ mode }) => {
   Object.assign(process.env, loadEnv(mode, import.meta.dirname, ''))
-  return { define: { __APP_VERSION__: JSON.stringify(version) }, plugins: [rescan(), netlifyFunctions()], server: { host: '127.0.0.1', port: 5179 } }
+  return {
+    define: { __APP_VERSION__: JSON.stringify(version) },
+    // Keep light-dark() intact so element-level color-scheme and data-scheme work cleanly.
+    build: { cssTarget: ['chrome123', 'firefox120', 'safari17.5'] },
+    plugins: [rescan(), netlifyFunctions()],
+    server: { host: '127.0.0.1', port: 5179 },
+  }
 })

@@ -6,6 +6,7 @@ const EXT_LANG = {
   jsx: 'javascript',
   ts: 'typescript',
   tsx: 'typescript',
+  swift: 'swift',
   html: 'html',
   css: 'css',
   yaml: 'yaml',

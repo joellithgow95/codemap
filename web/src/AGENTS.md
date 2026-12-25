@@ -4,7 +4,8 @@
 
 | Module | Role |
 |--------|------|
-| `main.js` | Everything on screen: loads a map, builds the Three.js scene, runs the frame loop, renders the HUD panels, handles input |
+| `main.js` | Everything on screen: loads a map, builds the Three.js Architectural Maquette scene (matte `MeshLambertMaterial` + ink edges, direct render without bloom), runs the frame loop, renders the HUD panels, handles input, live-switches themes |
+| `theme.js` | Canonical Light (Drafting Paper) and Dark (Ink Blueprint) 3D scene palettes (`THEMES`), `resolveScheme()`, `getTheme()`, and `onSchemeChange()` listener for `jrl-scheme-change` and OS preference changes |
 | `data.js` | Pure model code: `buildModel` (per-file history across renames, lines at each commit), `buildTree`, `layoutCity` (treemap → tower and district boxes), `layoutGraph` (force layout of imports) |
 | `github.js` | Builds a map document in the browser from the GitHub API + raw content host; with `spec.pull` the history is that PR's commits over the tree at its head, and `listPulls` feeds the menu's PR picker |
 | `local.js` | Builds a map document from a folder the user picks (`showDirectoryPicker`, or `<input webkitdirectory>`): `.gitignore`-aware walk, last N first-parent commits diffed with jsdiff, working tree vs HEAD by blob hash |
@@ -14,7 +15,7 @@
 | `markdown.js` | Pure: renders markdown source to HTML with added lines marked and removed lines shown struck through (`renderMarkdown(text, patch)`). Escapes everything first; no raw HTML, no images, http(s) links only. Feeds the file panel's READ tab (rendered, wrapped, fold sections, CHANGES ONLY, jump between changes). A PR load carries `pull.patches` (whole-PR diff of each changed markdown file, from `pulls/N/files`) so READ marks the whole PR, with a toggle to the selected commit |
 | `guide.js` | Pure (no DOM, no network): parses and validates guide YAML, resolves `path#symbol` anchors, maps a step's `commit` to a timeline index. Shared by the app and `scripts/check-guides.mjs` |
 | `feedback.js` | Builds the FEEDBACK link: a prefilled new-issue URL on GitHub (`FEEDBACK_REPO` is the one place the tracker is named). No network access: the app only builds a link |
-| `style.css` | HUD styling (Tron palette in `:root` variables). The `max-width: 720px` block is the phone layout: a dock of toggles (`setPop` in `main.js`) opens one popover at a time, the guide and file panel are bottom sheets, no hover tooltip, an `↑` button (`renderUpButton`) zooms out of a focused folder, and a guide step's lit blocks get small name tags (`syncSpotTags`); the file sheet has a drag grip that snaps to peek / half / full (`initPanelResize`, `setSheet`) and opens tall for markdown. On desktop the same grip, on the panel's left edge, drags its width (`--panel-w` on `:root`). `.label.name` tags are file names shown over nearby towers (`updateNameTags`: a pool of 40, perspective distance or ortho span, screen-space de-overlap, skipped under HUD boxes) |
+| `style.css` | HUD styling built on `joellithgow-design-system` (`index.css`) and self-hosted `@fontsource-variable` Fraunces + IBM Plex Sans. Uses semantic `--jrl-*` tokens and `light-dark()` (never `--jrl-palette-*` or `@media (prefers-color-scheme)`). The `max-width: 720px` block is the phone layout: a dock of toggles (`setPop` in `main.js`) opens one popover at a time, the guide and file panel are bottom sheets, no hover tooltip, an `↑` button (`renderUpButton`) zooms out of a focused folder, and a guide step's lit blocks get small name tags (`syncSpotTags`); the file sheet has a drag grip that snaps to peek / half / full (`initPanelResize`, `setSheet`) and opens tall for markdown. On desktop the same grip, on the panel's left edge, drags its width (`--panel-w` on `:root`). `.label.name` tags are file names shown over nearby towers (`updateNameTags`: a pool of 40, perspective distance or ortho span, screen-space de-overlap, skipped under HUD boxes) |
 
 ## The map document
 
@@ -69,7 +70,8 @@ HUD renderers (`renderTree`, panel views, legend) → menu, keys overlay and sea
 
 ## Rules
 
-- **Borders that pan are fat lines.** District outlines use `LineSegments2`/`LineMaterial` (shader-antialiased, width in px), not `LineBasicMaterial`: a GL line is 1px and unsmoothed on many GPUs even with MSAA, so it crawls while panning. Keep their opacity low (`OUTLINE_GAIN`) or the bloom pass floods the city.
+- **Borders that pan are fat lines.** District outlines use `LineSegments2`/`LineMaterial` (shader-antialiased, width in px), not `LineBasicMaterial`: a GL line is 1px and unsmoothed on many GPUs even with MSAA, so it crawls while panning.
+- **Design system tokens only.** In `style.css`, use semantic `--jrl-*` tokens and `light-dark()`; never use `--jrl-palette-*`, never write `@media (prefers-color-scheme)`, and pair accent fills with `--jrl-color-on-accent` text and `--jrl-color-border` outlines. Keep 3D palette updates in `theme.js` synced with `openspec/specs/visual-system/spec.md`.
 
 - **Feedback is a link, never a request.** FEEDBACK opens `feedback.js`'s URL in a new tab
   (`<a target="_blank" rel="noopener noreferrer">`), so there is no token, API call or CSP change.

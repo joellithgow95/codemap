@@ -1,0 +1,24 @@
+schema: spec-driven
+
+context: |
+  CodeMap renders a git repository as an interactive 3D architectural maquette
+  (files as towers, folders as districts, commits as a timeline).
+  Dual clients share the same JSON map document contract:
+  - Web client (web/): Three.js + Vite, plain ES modules, no UI framework, styled
+    with joellithgow-design-system.
+  - Native macOS client (planned): Swift + RealityKit + SwiftUI, styled with
+    JRLDesktop for visual parity with the web client.
+  Visual system: Architectural Maquette in Light (Drafting Paper) and Dark (Ink
+  Blueprint) modes via light-dark() / JRLColor, matte shaded blocks with crisp
+  ink edges, no neon bloom.
+  Hard security rules in specs/security are non-negotiable: untrusted repo and
+  guide text is always escaped, strict CSP in netlify.toml, private scans never
+  ship in web/dist/, tokens stay in sessionStorage (web) or Keychain (macOS),
+  and feedback never leaks private repositories.
+
+rules:
+  proposal:
+    - State whether the change affects the map document schema, CSP/network surface, untrusted text rendering, or Web/macOS visual parity
+  design:
+    - Any new map document field must be emitted by all producers (scan/scan.py, web/src/github.js, web/src/local.js, and Swift CodeMapData)
+    - Web CSS must use semantic --jrl-* tokens and light-dark() without --jrl-palette-* or @media (prefers-color-scheme)

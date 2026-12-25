@@ -1,16 +1,14 @@
+import 'joellithgow-design-system'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { CSS2DRenderer, CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 
-import { LANG_COLORS, buildModel, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
+import { buildModel, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
+import { getTheme, onSchemeChange } from './theme.js'
 import { feedbackUrl } from './feedback.js'
 import { highlightLines } from './highlight.js'
 import { isMarkdownPath, renderMarkdown } from './markdown.js'
@@ -36,15 +34,8 @@ const LENSES = [
   { id: 'churn', label: 'CHURN', hint: 'lines added + removed so far' },
   { id: 'age', label: 'AGE', hint: 'how recently each file moved' },
 ]
-const STATE_COLORS = {
-  added: '#39ff88',
-  modified: '#ffb000',
-  deleted: '#ff3b5c',
-  untracked: '#39ff88',
-  staged: '#e8fbff',
-  clean: '#17607a',
-  gone: '#000000',
-}
+
+let theme = getTheme()
 
 const TOKEN_KEY = 'codemap.token'
 const OAUTH_STATE_KEY = 'codemap.oauth-state'
@@ -244,13 +235,25 @@ const stops = (t, list) => {
   const i = Math.floor(x)
   return new THREE.Color(list[i]).lerp(new THREE.Color(list[i + 1]), x - i)
 }
-const commitColor = (i) => new THREE.Color().setHSL((0.52 + 0.46 * (i / Math.max(1, count - 1))) % 1, 1, 0.58)
+const COMMIT_STOPS = ['#4ecdc4', '#5c9ce6', '#ffe66d', '#f28f52', '#ff6b6b']
+const commitColor = (i) => stops(i / Math.max(1, count - 1), COMMIT_STOPS)
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('scene'), antialias: true })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#03060d')
-scene.fog = new THREE.FogExp2('#03060d', 0.55 / city.size)
+scene.background = new THREE.Color(theme.bg)
+scene.fog = new THREE.FogExp2(theme.fog, 0.42 / city.size)
+
+// Architectural studio lighting so matte Lambert blocks read with distinct top and side planes.
+const hemiLight = new THREE.HemisphereLight(theme.hemiSky, theme.hemiGround, theme.hemiIntensity)
+scene.add(hemiLight)
+const keyLight = new THREE.DirectionalLight(theme.keyLight, theme.keyIntensity)
+keyLight.position.set(1, 1.8, 1.1)
+scene.add(keyLight)
+const fillLight = new THREE.DirectionalLight(theme.fillLight, theme.fillIntensity)
+fillLight.position.set(-1, 0.8, -0.8)
+scene.add(fillLight)
+
 const perspCamera = new THREE.PerspectiveCamera(55, 1, 0.1, city.size * 8)
 // The orthographic frustum is fixed; zoom does the scaling, the way OrbitControls dollies it.
 const ORTHO_HALF = city.size * 0.6
@@ -274,33 +277,19 @@ viewHelper.setLabels('X', 'Y', 'Z')
 // Set while the gizmo's own axis animation runs, so its end can be handled once.
 let gizmoMoving = false
 
-// The composer draws into its own target, so the renderer's antialias flag does nothing here: multisample the target.
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }))
-const renderPass = new RenderPass(scene, camera)
-composer.addPass(renderPass)
-const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.85, 0.55, 0.08)
-composer.addPass(bloom)
-composer.addPass(new OutputPass())
-
 const labels = new CSS2DRenderer()
 labels.domElement.style.cssText = 'position:fixed;inset:0;pointer-events:none'
 document.body.appendChild(labels.domElement)
 
-const floor = new THREE.GridHelper(city.size * 3, 90, 0x00f0ff, 0x0a3a4a)
-floor.material.transparent = true
-floor.material.opacity = 0.35
-floor.position.y = -0.02
+const makeFloor = (t) => {
+  const g = new THREE.GridHelper(city.size * 3, 90, t.gridMajor, t.gridMinor)
+  g.material.transparent = true
+  g.material.opacity = t.gridOpacity
+  g.position.y = -0.02
+  return g
+}
+let floor = makeFloor(theme)
 scene.add(floor)
-
-const dust = (() => {
-  const n = 600
-  const pos = new Float32Array(n * 3).map(() => (Math.random() - 0.5) * city.size * 2.4)
-  for (let i = 1; i < pos.length; i += 3) pos[i] = Math.random() * city.size * 0.9
-  const geo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x1ac8ff, size: 0.12, transparent: true, opacity: 0.5 }))
-  scene.add(pts)
-  return pts
-})()
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
 const unitEdges = new THREE.EdgesGeometry(unitBox)
@@ -318,7 +307,15 @@ Object.values(groups).forEach((g) => scene.add(g))
 const tint = (file, material, kind) => file.mats.push({ material, kind })
 const makeMaterials = () => ({
   edge: new THREE.LineBasicMaterial({ transparent: true }),
-  fill: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.1, depthWrite: false }),
+  // Matte shaded faces with polygon offset so crisp ink edges never z-fight.
+  fill: new THREE.MeshLambertMaterial({
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  }),
 })
 
 files.forEach((file) => {
@@ -395,13 +392,12 @@ const districtLabels = city.districts.map((d) => {
 // District borders are screen-space quads, not GL lines: a GL line is 1px wide and unsmoothed on many
 // GPUs even with MSAA, so it crawls while the map pans. These get a shader-antialiased width instead.
 const unitOutline = new LineSegmentsGeometry().setPositions([-0.5, 0, -0.5, 0.5, 0, -0.5, 0.5, 0, -0.5, 0.5, 0, 0.5, 0.5, 0, 0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, -0.5, 0, -0.5])
-// Wider than a GL line, so dimmer: the bloom pass would otherwise wash the whole city in magenta.
-const OUTLINE_GAIN = 0.45
+const OUTLINE_GAIN = 0.9
 const outlineMats = []
 const floorOutlines = new THREE.Group()
 city.districts.forEach((d) => {
-  const base = new THREE.Color(d.depth === 1 ? 0xff2bd6 : 0x0f6a80)
-  const mat = new LineMaterial({ color: base, transparent: true, opacity: 0.8, linewidth: 1 })
+  const base = new THREE.Color(d.depth === 1 ? theme.districtTop : theme.districtSub)
+  const mat = new LineMaterial({ color: base, transparent: true, opacity: OUTLINE_GAIN, linewidth: d.depth === 1 ? 2 : 1 })
   outlineMats.push(mat)
   const line = new LineSegments2(unitOutline, mat)
   floorOutlines.add(line)
@@ -415,14 +411,14 @@ const graphEdges = (() => {
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55 }))
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 }))
   groups.graph.add(lines)
   return { lines, positions, colors }
 })()
 
 const beam = new THREE.Line(
   new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 60, 0)]),
-  new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 }),
+  new THREE.LineBasicMaterial({ color: theme.beam, transparent: true, opacity: 0.85 }),
 )
 beam.visible = false
 scene.add(beam)
@@ -441,16 +437,16 @@ const currentPosition = (file) => {
 
 function lensColor(file, k) {
   const st = stateAt(file, k, count)
-  if (state.lens === 'change') return new THREE.Color(STATE_COLORS[st])
-  if (state.lens === 'language') return new THREE.Color(LANG_COLORS[file.lang] ?? LANG_COLORS.text)
+  if (state.lens === 'change') return new THREE.Color(theme.stateColors[st] ?? theme.cleanFill)
+  if (state.lens === 'language') return new THREE.Color(theme.langColors[file.lang] ?? theme.langColors.text)
   if (state.lens === 'churn') {
     const done = file.events.filter((e) => e.commit <= Math.min(k, count - 1))
     const churn = done.reduce((s, e) => s + e.add + e.del, 0)
-    return stops(Math.log1p(churn) / Math.log1p(maxChurn), ['#0a5a70', '#00f0ff', '#ff2bd6', '#ffb000', '#ffffff'])
+    return stops(Math.log1p(churn) / Math.log1p(maxChurn), theme.churnStops)
   }
   const last = file.events.filter((e) => e.commit <= Math.min(k, count - 1)).at(-1)
   const age = last ? Math.min(k, count - 1) - last.commit : count
-  return stops(1 - Math.min(1, age / Math.max(1, count - 1)), ['#12334a', '#4d9bff', '#00f0ff', '#ffb000', '#ffffff'])
+  return stops(1 - Math.min(1, age / Math.max(1, count - 1)), theme.ageStops)
 }
 const maxChurn = Math.max(1, ...files.map((f) => f.events.reduce((s, e) => s + e.add + e.del, 0)))
 
@@ -470,20 +466,29 @@ function applyState() {
     file.lit = lit
     // A guide step spotlights some files: those read as lit, everything else fades back.
     const spotted = !!state.spotlight?.has(file)
+    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted)
     const spot = state.spotlight && !spotted ? SPOT_DIM : 1
     const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot
+    file.edgeColor = new THREE.Color(lit || spotted ? theme.activeEdge : theme.cleanEdge)
     file.mats.forEach(({ material, kind }) => {
-      material.color.copy(file.color)
-      material.userData.base = (kind === 'fill' ? (lit || spotted ? 0.16 : 0.05) : lit || spotted ? 1 : 0.55) * ghost
+      if (kind === 'fill') {
+        material.color.copy(file.color)
+        material.userData.base = dimmed ? 0.96 * ghost : 0.96
+        material.depthWrite = !dimmed
+      } else {
+        material.color.copy(file.edgeColor)
+        material.userData.base = (lit || spotted ? 1 : 0.72) * ghost
+      }
     })
     file.slabs.forEach((slab) => {
       const shown = slab.ev.commit <= Math.min(k, count - 1)
       slab.group.visible = shown && state.view === 'strata'
       const hot = slab.ev.commit === k
       const color = commitColor(slab.ev.commit)
-      slab.mats.edge.color.copy(hot ? new THREE.Color('#ffffff') : color)
+      slab.mats.edge.color.set(hot ? theme.activeEdge : theme.cleanEdge)
       slab.mats.fill.color.copy(color)
-      slab.mats.fill.opacity = (hot ? 0.45 : 0.14) * ghost
+      slab.mats.fill.opacity = (hot ? 0.96 : 0.88) * ghost
+      slab.mats.fill.depthWrite = !dimmed
       slab.mats.edge.opacity = (hot ? 1 : 0.75) * ghost
     })
     const shownSlabs = file.slabs.filter((s) => s.ev.commit <= Math.min(k, count - 1))
@@ -496,16 +501,22 @@ function applyState() {
 
 function updateGraphEdges() {
   const { positions, colors, lines } = graphEdges
+  const bg = scene.background
+  const bgRgb = [bg.r, bg.g, bg.b]
   graph.edges.forEach(([from, to], i) => {
     const visible = from.exists && to.exists
     const a = from.vis.node
     const b = to.vis.node
     const hot = from.lit && to.lit && state.lens === 'change'
     positions.set(visible ? [a.x, a.y, a.z, b.x, b.y, b.z] : [0, -999, 0, 0, -999, 0], i * 6)
-    const from_c = hot ? [1, 0.7, 0] : [0.0, 0.25, 0.4]
-    const to_c = hot ? [1, 1, 1] : [0.0, 0.94, 1]
+    const from_c = hot ? theme.graphEdgeHot : theme.graphEdgeQuiet
+    const to_c = hot ? theme.graphEdgeHotTo : theme.graphEdgeQuietTo
     const dim = from.focus.ghost || to.focus.ghost ? GHOST_OPACITY : 1
-    colors.set([...from_c, ...to_c].map((c) => c * dim), i * 6)
+    // Blend dimmed edges toward the scene background so they recede in both Light and Dark modes.
+    colors.set(
+      [...from_c, ...to_c].map((c, idx) => bgRgb[idx % 3] + (c - bgRgb[idx % 3]) * dim),
+      i * 6,
+    )
   })
   lines.geometry.attributes.position.needsUpdate = true
   lines.geometry.attributes.color.needsUpdate = true
@@ -536,7 +547,7 @@ function rebuildLinks() {
     spotlit.forEach((a) =>
       a.cur?.imports.forEach((p) => {
         const b = model.byPath.get(p)
-        if (a.exists && b?.exists && state.spotlight.has(b)) arc(currentPosition(a), currentPosition(b), 0x00f0ff)
+        if (a.exists && b?.exists && state.spotlight.has(b)) arc(currentPosition(a), currentPosition(b), theme.arcOut)
       }),
     )
     return
@@ -545,11 +556,11 @@ function rebuildLinks() {
   const from = currentPosition(file)
   file.cur.imports.forEach((p) => {
     const other = model.byPath.get(p)
-    if (other?.exists) arc(from, currentPosition(other), 0x00f0ff)
+    if (other?.exists) arc(from, currentPosition(other), theme.arcOut)
   })
   files
     .filter((f) => f.cur?.imports.includes(file.path) && f.exists)
-    .forEach((f) => arc(currentPosition(f), from, 0xff2bd6))
+    .forEach((f) => arc(currentPosition(f), from, theme.arcIn))
 }
 
 // Guide spotlight tags: a small callout over each lit block, so a phone (no hover card) can read
@@ -857,7 +868,6 @@ function setOrtho(on, { auto = false } = {}) {
   next.updateProjectionMatrix()
   camera = next
   controls.object = camera
-  renderPass.camera = camera
   viewHelper.camera = camera
   controls.update()
 }
@@ -1310,12 +1320,28 @@ $('tree-filter').onclick = () => {
 function renderLegend() {
   const items =
     state.lens === 'change'
-      ? [['added / untracked', '#39ff88'], ['modified', '#ffb000'], ['deleted', '#ff3b5c'], ['staged', '#e8fbff'], ['untouched', '#17607a']]
+      ? [
+          ['added / untracked', theme.stateColors.added],
+          ['modified', theme.stateColors.modified],
+          ['deleted', theme.stateColors.deleted],
+          ['staged', theme.stateColors.staged],
+          ['untouched', theme.stateColors.clean],
+        ]
       : state.lens === 'language'
-        ? Object.entries(LANG_COLORS).filter(([l]) => files.some((f) => f.lang === l)).map(([l, c]) => [l, c])
+        ? Object.entries(theme.langColors)
+            .filter(([l]) => files.some((f) => f.lang === l))
+            .map(([l, c]) => [l, c])
         : state.lens === 'churn'
-          ? [['quiet', '#0a5a70'], ['active', '#ff2bd6'], ['hot', '#ffb000']]
-          : [['stale', '#12334a'], ['recent', '#00f0ff'], ['just moved', '#ffffff']]
+          ? [
+              ['quiet', theme.churnStops[0]],
+              ['active', theme.churnStops[2]],
+              ['hot', theme.churnStops[4]],
+            ]
+          : [
+              ['stale', theme.ageStops[0]],
+              ['recent', theme.ageStops[2]],
+              ['just moved', theme.ageStops[4]],
+            ]
   const extra =
     state.view === 'strata'
       ? '<div class="dim">slab height = lines changed; slab hue = commit</div>'
@@ -1979,7 +2005,6 @@ window.addEventListener('blur', () => keys.clear())
 
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false)
-  composer.setSize(innerWidth, innerHeight)
   labels.setSize(innerWidth, innerHeight)
   outlineMats.forEach((m) => m.resolution.set(innerWidth, innerHeight))
   const aspect = innerWidth / innerHeight
@@ -2036,7 +2061,7 @@ function frame() {
     if (mapMode !== state.mapMode) setMapMode(mapMode)
   }
 
-  const pulse = 0.7 + 0.3 * Math.sin(time * 4)
+  const pulse = 0.85 + 0.15 * Math.sin(time * 4)
   const ease = Math.min(1, dt * 6)
   const cov = covered()
   const shiftGoal = cov.right / 2
@@ -2083,12 +2108,19 @@ function frame() {
     }
 
     const pulsing = state.lens === 'change' && ['modified', 'untracked', 'staged'].includes(file.st) && state.k >= count
-    file.mats.forEach(({ material }) => {
+    const highlighted = file === state.selected || file === state.hovered
+    file.mats.forEach(({ material, kind }) => {
       const base = material.userData.base ?? 1
       material.opacity = Math.min(1, base * (pulsing ? pulse : 1))
+      if (kind === 'edge') {
+        if (highlighted) {
+          material.color.copy(activeEdgeColor)
+          material.opacity = 1
+        } else if (file.edgeColor) {
+          material.color.copy(file.edgeColor)
+        }
+      }
     })
-    if (file === state.selected) file.mats.forEach(({ material, kind }) => kind === 'edge' && (material.opacity = 1))
-    if (file === state.hovered) file.mats.forEach(({ material, kind }) => kind === 'edge' && (material.opacity = 1))
   })
   if (graphMoved) updateGraphEdges()
   if (layoutMoved && state.selected) rebuildLinks()
@@ -2098,28 +2130,30 @@ function frame() {
     const p = currentPosition(file)
     beam.position.set(p.x, state.view === 'graph' ? p.y : 0, p.z)
     selLabel.position.set(p.x, p.y + 1.2, p.z)
-    beam.material.opacity = 0.4 + 0.4 * Math.sin(time * 3)
+    beam.material.opacity = 0.55 + 0.35 * Math.sin(time * 3)
   }
   if (spotTags.length) placeSpotTags()
   updateNameTags()
 
-  dust.rotation.y += dt * 0.01
   updateDistricts(ease)
   updateHover(dt)
-  composer.render()
+  renderer.autoClear = true
+  renderer.render(scene, camera)
   const gizmo = $('gizmo').getBoundingClientRect()
   viewHelper.location.right = innerWidth - gizmo.right
   viewHelper.location.bottom = innerHeight - gizmo.bottom
-  // Draw the gizmo over the composed frame instead of clearing it.
+  // Draw the gizmo over the rendered frame instead of clearing it.
   renderer.autoClear = false
+  renderer.clearDepth()
   viewHelper.render(renderer)
   renderer.autoClear = true
   labels.render(scene, camera)
   requestAnimationFrame(frame)
 }
 
-const FOCUS_COLOR = new THREE.Color('#00f0ff')
-const HOT_COLOR = new THREE.Color('#ffffff')
+const focusColor = new THREE.Color(theme.districtFocus)
+const hotColor = new THREE.Color(theme.districtHot)
+const activeEdgeColor = new THREE.Color(theme.activeEdge)
 function updateDistricts(ease) {
   const focusDepth = state.focus ? state.focus.split('/').length : 0
   // Deeper folder names appear once the camera is close (or zoomed in, when orthographic).
@@ -2139,8 +2173,9 @@ function updateDistricts(ease) {
     const inside = inFocus(d.path)
     const ancestor = state.focus.startsWith(`${d.path}/`)
     const hot = d === hotDistrict
-    d.outline.mat.color.copy(hot ? HOT_COLOR : d.path === state.focus ? FOCUS_COLOR : d.outline.base)
-    d.outline.mat.opacity = OUTLINE_GAIN * (hot || d.path === state.focus ? 1 : inside || ancestor ? 0.8 : 0.8 * GHOST_OPACITY)
+    d.outline.mat.color.copy(hot ? hotColor : d.path === state.focus ? focusColor : d.outline.base)
+    d.outline.mat.opacity =
+      OUTLINE_GAIN * (hot || d.path === state.focus ? 1 : inside || ancestor ? (d.depth === 1 ? 0.9 : 0.7) : 0.7 * GHOST_OPACITY)
     d.label.classList.toggle('hot', hot)
     d.label.style.opacity = inside || ancestor ? '' : String(GHOST_OPACITY + 0.15)
     obj.visible =
@@ -2148,6 +2183,33 @@ function updateDistricts(ease) {
       (inside ? d.depth <= focusDepth + 1 || closeUp(obj) : d.depth <= 1)
   })
 }
+
+function applyTheme(nextTheme) {
+  theme = nextTheme
+  scene.background.set(theme.bg)
+  scene.fog.color.set(theme.fog)
+  hemiLight.color.set(theme.hemiSky)
+  hemiLight.groundColor.set(theme.hemiGround)
+  hemiLight.intensity = theme.hemiIntensity
+  keyLight.color.set(theme.keyLight)
+  keyLight.intensity = theme.keyIntensity
+  fillLight.color.set(theme.fillLight)
+  fillLight.intensity = theme.fillIntensity
+  const nextFloor = makeFloor(theme)
+  nextFloor.visible = floor.visible
+  scene.remove(floor)
+  floor.geometry.dispose()
+  floor.material.dispose()
+  floor = nextFloor
+  scene.add(floor)
+  city.districts.forEach((d) => d.outline.base.set(d.depth === 1 ? theme.districtTop : theme.districtSub))
+  focusColor.set(theme.districtFocus)
+  hotColor.set(theme.districtHot)
+  activeEdgeColor.set(theme.activeEdge)
+  beam.material.color.set(theme.beam)
+  applyState()
+}
+onSchemeChange(applyTheme)
 
 resize()
 buildButtons()

@@ -1,0 +1,311 @@
+import CodeMapCore
+import CodeMapScene
+import JRLDesktop
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MainWorkspaceView: View {
+    @Bindable var state: AppState
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                FolderTreeSidebar(state: state)
+
+                Divider().overlay(JRLColor.borderSubtle)
+
+                centerStage
+
+                if state.selectedFile != nil {
+                    Divider().overlay(JRLColor.borderSubtle)
+                    InspectorPanelView(state: state)
+                }
+            }
+
+            if isDropTargeted {
+                dropOverlay
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            FolderDropHandler.handle(providers: providers) { url in
+                state.openDroppedFileURLs([url])
+            }
+        }
+        .sheet(isPresented: $state.isSearchPresented) {
+            FileSearchSheet(state: state)
+        }
+    }
+
+    private var centerStage: some View {
+        ZStack {
+            if let input = state.sceneInput {
+                CityRealityView(
+                    input: input,
+                    onSelectFile: { path in
+                        state.selectFile(path)
+                    },
+                    onFocusFolder: { folderPath in
+                        state.focusFolder(folderPath)
+                    }
+                )
+                .ignoresSafeArea(.container, edges: .vertical)
+            } else {
+                JRLGrid()
+            }
+        }
+        .overlay(alignment: .top) {
+            topToolbar
+                .padding(.top, 12)
+                .padding(.horizontal, 14)
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 10) {
+                if state.activeGuide != nil {
+                    HStack {
+                        GuideBarView(state: state)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                }
+
+                TimelineBarView(state: state)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 52)
+                    .padding(.bottom, 12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(phases: .down) { press in
+            handleCanvasKeyPress(press)
+        }
+    }
+
+    // MARK: - Top Floating Toolbar
+
+    private var topToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // Lenses
+                HStack(spacing: 3) {
+                    ForEach(CodeMapLens.allCases) { lens in
+                        JRLSegmentedChipButton(
+                            title: lens.label.capitalized,
+                            isActive: state.lens == lens,
+                            activeFill: JRLColor.accent
+                        ) {
+                            state.lens = lens
+                        }
+                        .help(lens.hint)
+                    }
+                }
+
+                toolbarDivider
+
+                // Camera presets
+                HStack(spacing: 3) {
+                    ForEach(CameraPreset.allCases) { preset in
+                        JRLSegmentedChipButton(
+                            title: preset.label,
+                            isActive: state.cameraPreset == preset,
+                            activeFill: JRLColor.accent2
+                        ) {
+                            state.setCameraPreset(preset)
+                        }
+                    }
+
+                    JRLIconButton(
+                        systemImage: "scope",
+                        help: "Frame Selection (⌥⌘F)",
+                        isDisabled: state.selectedPath == nil
+                    ) {
+                        state.frameSelection()
+                    }
+
+                    JRLIconButton(
+                        systemImage: "arrow.counterclockwise",
+                        help: "Reset Camera (⌘0)"
+                    ) {
+                        state.resetCamera()
+                    }
+                }
+
+                toolbarDivider
+
+                // Appearance toggle
+                HStack(spacing: 3) {
+                    JRLSegmentedChipButton(
+                        title: "Auto",
+                        isActive: state.schemeMode == .system,
+                        activeFill: JRLColor.accent3
+                    ) { state.schemeMode = .system }
+
+                    JRLSegmentedChipButton(
+                        title: "Light",
+                        isActive: state.schemeMode == .light,
+                        activeFill: JRLColor.accent3
+                    ) { state.schemeMode = .light }
+
+                    JRLSegmentedChipButton(
+                        title: "Dark",
+                        isActive: state.schemeMode == .dark,
+                        activeFill: JRLColor.accent3
+                    ) { state.schemeMode = .dark }
+                }
+
+                toolbarDivider
+
+                // Guides launcher (when the repo has .codemap/guides/*.yaml)
+                if !state.guides.isEmpty {
+                    Menu {
+                        ForEach(state.guides) { entry in
+                            Button {
+                                if entry.isValid {
+                                    state.startGuide(entry.id)
+                                }
+                            } label: {
+                                Text(verbatim: "\(entry.title) (\(entry.stepCount) steps)")
+                            }
+                            .disabled(!entry.isValid)
+                        }
+                        if state.activeGuide != nil {
+                            Divider()
+                            Button("Close Active Guide") {
+                                state.closeGuide()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "map")
+                                .font(.caption.weight(.semibold))
+                            Text(verbatim: "Guides")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                            Text(verbatim: "\(state.guides.count)")
+                                .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    state.activeGuide != nil ? JRLColor.surface : JRLColor.accent,
+                                    in: RoundedRectangle(cornerRadius: 3)
+                                )
+                                .foregroundStyle(state.activeGuide != nil ? JRLColor.text : JRLColor.onAccent)
+                        }
+                        .foregroundStyle(state.activeGuide != nil ? JRLColor.onAccent : JRLColor.text)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            state.activeGuide != nil ? JRLColor.accent : JRLColor.bg,
+                            in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius - 1)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius - 1)
+                                .strokeBorder(
+                                    state.activeGuide != nil ? JRLColor.border : JRLColor.borderSubtle,
+                                    lineWidth: state.activeGuide != nil ? 1.5 : 1
+                                )
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Codebase walkthrough guides (.codemap/guides/)")
+
+                    toolbarDivider
+                }
+
+                // Quick file search
+                Button {
+                    state.isSearchPresented = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                        Text(verbatim: "Find")
+                            .font(.system(.caption, design: .monospaced).weight(.semibold))
+                        Text(verbatim: "⌘F")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(JRLColor.textMuted)
+                    }
+                    .foregroundStyle(JRLColor.text)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius - 1))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius - 1)
+                            .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Find File (⌘F or /)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .jrlPanel(JRLColor.surface.opacity(0.95), depth: 2)
+    }
+
+    private var toolbarDivider: some View {
+        Rectangle()
+            .fill(JRLColor.borderSubtle)
+            .frame(width: 1, height: 18)
+    }
+
+    private var dropOverlay: some View {
+        ZStack {
+            JRLColor.bg.opacity(0.65)
+                .ignoresSafeArea()
+            VStack(spacing: 10) {
+                Image(systemName: "tray.and.arrow.down.fill")
+                    .font(.largeTitle)
+                    .foregroundStyle(JRLColor.focus)
+                Text(verbatim: "Drop folder to open repository")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(JRLColor.text)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 22)
+            .jrlPanel(JRLColor.surface, depth: 3, border: JRLColor.focus)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func handleCanvasKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isEmpty else { return .ignored }
+        switch press.characters {
+        case "1":
+            state.lens = .change
+            return .handled
+        case "2":
+            state.lens = .language
+            return .handled
+        case "3":
+            state.lens = .churn
+            return .handled
+        case "4":
+            state.lens = .age
+            return .handled
+        case "l", "L":
+            state.cycleLens()
+            return .handled
+        case "/":
+            state.isSearchPresented = true
+            return .handled
+        case "[":
+            if state.activeGuide != nil {
+                state.stepGuide(-1)
+                return .handled
+            }
+            return .ignored
+        case "]":
+            if state.activeGuide != nil {
+                state.stepGuide(1)
+                return .handled
+            }
+            return .ignored
+        default:
+            return .ignored
+        }
+    }
+}

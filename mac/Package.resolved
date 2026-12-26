@@ -1,0 +1,15 @@
+{
+  "originHash" : "50d117ce37391a28b5f0d9e1bb982d5aad1d751780af76f040254f1aab028de1",
+  "pins" : [
+    {
+      "identity" : "joellithgow-design-system",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/joellithgow95/joellithgow-design-system.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "187b6800aee0ff374288c870c4f635b65ec3ffeb"
+      }
+    }
+  ],
+  "version" : 3
+}

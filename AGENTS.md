@@ -17,6 +17,7 @@ picked folder ─ web/src/local.js ───┘   (reads the folder's .git in th
 | Path | What | Read next |
 |------|------|-----------|
 | `scan/` | Python scanner for a local checkout (stdlib only) | [`scan/AGENTS.md`](scan/AGENTS.md) |
+| `mac/` | Native macOS app (SwiftUI + RealityKit), `codemap` CLI, and `.app` bundler | [`mac/AGENTS.md`](mac/AGENTS.md) |
 | `web/` | The app: Vite config, dev-server endpoints, npm scripts, demo maps | [`web/AGENTS.md`](web/AGENTS.md) |
 | `web/src/` | App source: scene, HUD, GitHub and local-folder loaders, git reader, parsers, highlighter | [`web/src/AGENTS.md`](web/src/AGENTS.md) |
 | `web/netlify/functions/` | The one server-side piece: GitHub OAuth code → token exchange | [`web/netlify/functions/AGENTS.md`](web/netlify/functions/AGENTS.md) |
@@ -44,8 +45,17 @@ GITHUB_TOKEN=... npm run demo -- owner/name 60   # public repos only, writes web
 node web/scripts/check-guides.mjs .   # from the repo root: validate .codemap/guides/*.yaml
 ```
 
-There is no test suite. CI (`.github/workflows/ci.yml`) builds the app, byte-compiles the scanner
-and checks the guides. Check behaviour by running the app.
+Native macOS app (all from `mac/`):
+
+```sh
+swift build                      # build all targets (CodeMapCore/Data/Scene/App + codemap CLI)
+swift test                       # run Swift unit tests (CodeMapCoreTests, CodeMapDataTests)
+scripts/bundle-app.sh            # build signed mac/build/CodeMap.app
+scripts/bundle-app.sh --install  # install ~/Applications/CodeMap.app + ~/.local/bin/codemap
+```
+
+There is no web test suite (macOS targets have `swift test` in `mac/`). CI (`.github/workflows/ci.yml`) builds the web app, byte-compiles the scanner
+and checks the guides. Check web behaviour by running the app.
 
 ## Hard rules
 

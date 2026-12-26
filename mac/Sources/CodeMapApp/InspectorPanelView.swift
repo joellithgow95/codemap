@@ -1,0 +1,712 @@
+import CodeMapCore
+import JRLDesktop
+import SwiftUI
+
+struct InspectorPanelView: View {
+    @Bindable var state: AppState
+    @State private var cachedPath: String = ""
+    @State private var cachedLines: [AttributedString] = []
+
+    var body: some View {
+        if let model = state.model, let file = state.selectedFile {
+            VStack(spacing: 0) {
+                inspectorHeader(model: model, file: file)
+                Divider().overlay(JRLColor.borderSubtle)
+                tabBar
+                Divider().overlay(JRLColor.borderSubtle)
+                tabContent(model: model, file: file)
+            }
+            .frame(width: 430)
+            .background(JRLColor.surface)
+            .onAppear {
+                refreshHighlightCache(for: file)
+                state.loadBlameIfNeeded(for: file.path)
+            }
+            .onChange(of: file.path) { _, _ in
+                refreshHighlightCache(for: file)
+                state.loadBlameIfNeeded(for: file.path)
+            }
+            .onChange(of: file.cur?.text) { _, _ in
+                refreshHighlightCache(for: file)
+            }
+        }
+    }
+
+    private func refreshHighlightCache(for file: ModelFile) {
+        cachedPath = file.path
+        if let text = file.cur?.text {
+            cachedLines = SyntaxHighlighter.highlightLines(text: text, lang: file.lang)
+        } else {
+            cachedLines = []
+        }
+    }
+
+    // MARK: - Header
+
+    private func inspectorHeader(model: CodeMapModel, file: ModelFile) -> some View {
+        let fileState = model.stateAt(fileIndex: file.index, commit: state.commitIndex)
+        let statusStyle = stateBadgeStyle(for: fileState)
+        let langColor = ThemePalette.palette(for: state.resolvedScheme)
+            .langColor(for: file.lang)
+            .displayColor
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: file.name)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(JRLColor.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if !file.dir.isEmpty {
+                        Button {
+                            state.focusFolder(file.dir)
+                        } label: {
+                            Text(verbatim: file.dir)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(JRLColor.accentText)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Focus folder \(file.dir)")
+                    }
+                }
+
+                Spacer()
+
+                JRLIconButton(systemImage: "scope", help: "Frame Selection (⌥⌘F)") {
+                    state.frameSelection()
+                }
+                JRLIconButton(systemImage: "xmark", help: "Close Inspector") {
+                    state.selectFile(nil)
+                }
+            }
+
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(langColor)
+                        .overlay(Circle().strokeBorder(JRLColor.border.opacity(0.6), lineWidth: 0.75))
+                        .frame(width: 7, height: 7)
+                    Text(verbatim: file.lang)
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(JRLColor.text)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                        .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                )
+
+                JRLBadge(
+                    text: "\(model.locAt(fileIndex: file.index, commit: state.commitIndex)) LOC",
+                    fill: JRLColor.bg,
+                    foreground: JRLColor.textMuted,
+                    border: JRLColor.borderSubtle
+                )
+
+                JRLBadge(
+                    text: "\(file.events.count) commits",
+                    fill: JRLColor.bg,
+                    foreground: JRLColor.textMuted,
+                    border: JRLColor.borderSubtle
+                )
+
+                JRLBadge(
+                    text: statusStyle.label,
+                    fill: statusStyle.fill,
+                    foreground: statusStyle.fg,
+                    border: statusStyle.border
+                )
+
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Tab Bar
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(state.availableInspectorTabs) { tab in
+                JRLSegmentedChipButton(
+                    title: tab.label,
+                    isActive: state.inspectorTab == tab,
+                    activeFill: JRLColor.accent
+                ) {
+                    state.inspectorTab = tab
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(JRLColor.bg.opacity(0.6))
+    }
+
+    // MARK: - Tab Content
+
+    @ViewBuilder
+    private func tabContent(model: CodeMapModel, file: ModelFile) -> some View {
+        switch state.inspectorTab {
+        case .read:
+            if let text = file.cur?.text {
+                let commitEvent = !state.isWorkingTree
+                    ? file.events.first(where: { $0.commit == state.commitIndex })
+                    : nil
+                MarkdownDiffView(
+                    text: text,
+                    patch: commitEvent?.patch.patch,
+                    commitLabel: state.currentCommit?.short
+                )
+            } else {
+                emptyContent("Markdown content unavailable for this file.")
+            }
+
+        case .code:
+            codeTabView(model: model, file: file)
+
+        case .diff:
+            diffTabView(model: model, file: file)
+
+        case .history:
+            historyTabView(model: model, file: file)
+
+        case .symbols:
+            symbolsTabView(model: model, file: file)
+        }
+    }
+
+    // MARK: - Code Tab
+
+    @ViewBuilder
+    private func codeTabView(model: CodeMapModel, file: ModelFile) -> some View {
+        if file.binary {
+            emptyContent("Binary file (\(file.cur?.bytes ?? 0) bytes) — source preview unavailable.")
+        } else if file.cur?.text == nil {
+            emptyContent(
+                file.deleted
+                    ? "File was deleted before HEAD. Inspect History or Diff to see earlier patches."
+                    : "Source text omitted (file exceeds size limit)."
+            )
+        } else {
+            let lines = cachedPath == file.path ? cachedLines : []
+            let dirtySet = Set(file.cur?.dirtyLines ?? [])
+            let blameLines = state.blameLines(for: file.path)
+            let isBlameLoading = state.blameLoadingPaths.contains(file.path)
+
+            VStack(spacing: 0) {
+                if isBlameLoading {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(verbatim: "Loading git blame…")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(JRLColor.textMuted)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(JRLColor.bg)
+                    Divider().overlay(JRLColor.borderSubtle)
+                }
+
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { idx, attrLine in
+                                let lineNum = idx + 1
+                                let isDirty = dirtySet.contains(lineNum)
+                                let isTarget = state.selectedLineTarget == lineNum
+                                let blameIdx: Int? = (blameLines != nil && idx < blameLines!.count)
+                                    ? blameLines![idx]
+                                    : nil
+                                let prevBlameIdx: Int? = (blameLines != nil && idx > 0 && idx - 1 < blameLines!.count)
+                                    ? blameLines![idx - 1]
+                                    : nil
+
+                                CodeLineRow(
+                                    lineNumber: lineNum,
+                                    attributedCode: attrLine,
+                                    isDirty: isDirty,
+                                    isHighlighted: isTarget,
+                                    blameCommitIndex: blameIdx,
+                                    sameBlameAsPrevious: blameIdx != nil && blameIdx == prevBlameIdx,
+                                    commits: model.commits
+                                ) { targetCommitIdx in
+                                    state.setCommitIndex(targetCommitIdx)
+                                }
+                                .id(lineNum)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                    }
+                    .background(JRLColor.bg)
+                    .onChange(of: state.scrollLineTrigger) { _, _ in
+                        if let line = state.selectedLineTarget {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(line, anchor: .center)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        if let line = state.selectedLineTarget {
+                            proxy.scrollTo(line, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Diff Tab
+
+    @ViewBuilder
+    private func diffTabView(model: CodeMapModel, file: ModelFile) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if state.isWorkingTree {
+                    workingTreeDiffView(model: model, file: file)
+                } else if let event = file.events.first(where: { $0.commit == state.commitIndex }) {
+                    commitPatchView(event: event)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(
+                            verbatim: state.currentCommit.map {
+                                "Not modified in commit \($0.short)."
+                            } ?? "No diff available."
+                        )
+                        .font(.callout)
+                        .foregroundStyle(JRLColor.textMuted)
+
+                        if let latest = file.events.last {
+                            Button("Jump to Last Touch (\(model.commits[latest.commit].short))") {
+                                state.setCommitIndex(latest.commit)
+                            }
+                            .buttonStyle(JRLAction(fill: JRLColor.accent2))
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(JRLColor.bg)
+    }
+
+    @ViewBuilder
+    private func workingTreeDiffView(model: CodeMapModel, file: ModelFile) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let cur = file.cur, cur.status != "clean" {
+                let style = stateBadgeStyle(for: FileState(rawValue: cur.status) ?? .modified)
+                HStack(spacing: 8) {
+                    JRLBadge(text: style.label, fill: style.fill, foreground: style.fg, border: style.border)
+                    Text(verbatim: cur.dirtyLines.isEmpty ? "Working tree change" : "\(cur.dirtyLines.count) modified lines in working tree")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(JRLColor.text)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+
+                if !cur.dirtyLines.isEmpty, let text = cur.text {
+                    let allLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                    let sortedDirty = Array(Set(cur.dirtyLines)).sorted()
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(sortedDirty, id: \.self) { lineNum in
+                            if lineNum >= 1 && lineNum <= allLines.count {
+                                Button {
+                                    state.jumpToLine(lineNum)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: "\(lineNum)")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(JRLColor.textMuted)
+                                            .frame(width: 36, alignment: .trailing)
+                                        Text(verbatim: "+ \(allLines[lineNum - 1])")
+                                            .font(.system(.caption, design: .monospaced))
+                                            .foregroundStyle(JRLColor.focus)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 2.5)
+                                    .background(JRLColor.accent3.opacity(0.20))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: "No uncommitted changes in working tree.")
+                        .font(.callout)
+                        .foregroundStyle(JRLColor.textMuted)
+                    if let latest = file.events.last {
+                        Button("Inspect Last Commit (\(model.commits[latest.commit].short))") {
+                            state.setCommitIndex(latest.commit)
+                        }
+                        .buttonStyle(JRLAction(fill: JRLColor.accent2))
+                    }
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func commitPatchView(event: FileEvent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if let status = event.patch.status {
+                    JRLBadge(
+                        text: status.uppercased(),
+                        fill: JRLColor.surface,
+                        foreground: JRLColor.text,
+                        border: JRLColor.border
+                    )
+                }
+                Text(verbatim: "+\(event.add)")
+                    .font(.system(.caption, design: .monospaced).weight(.bold))
+                    .foregroundStyle(JRLColor.focus)
+                Text(verbatim: "-\(event.del)")
+                    .font(.system(.caption, design: .monospaced).weight(.bold))
+                    .foregroundStyle(JRLColor.danger)
+                if let old = event.patch.old, !old.isEmpty {
+                    Text(verbatim: "from \(old)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(JRLColor.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
+            if let patch = event.patch.patch, !patch.isEmpty {
+                let patchLines = patch.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                ScrollView(.horizontal, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(patchLines.enumerated()), id: \.offset) { _, line in
+                            Text(verbatim: line)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(patchForeground(for: line))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 1.5)
+                                .background(patchBackground(for: line))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
+                if event.patch.truncated == true {
+                    Text(verbatim: "Patch truncated to keep map responsive.")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(JRLColor.textMuted)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                }
+            } else {
+                Text(verbatim: "Patch body omitted (binary or data file).")
+                    .font(.caption)
+                    .foregroundStyle(JRLColor.textMuted)
+                    .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private func patchForeground(for line: String) -> Color {
+        if line.hasPrefix("@@") { return JRLColor.accentText }
+        if line.hasPrefix("+") { return JRLColor.focus }
+        if line.hasPrefix("-") { return JRLColor.danger }
+        return JRLColor.text
+    }
+
+    private func patchBackground(for line: String) -> Color {
+        if line.hasPrefix("@@") { return JRLColor.surface }
+        if line.hasPrefix("+") { return JRLColor.accent2.opacity(0.16) }
+        if line.hasPrefix("-") { return JRLColor.danger.opacity(0.14) }
+        return Color.clear
+    }
+
+    // MARK: - History Tab
+
+    @ViewBuilder
+    private func historyTabView(model: CodeMapModel, file: ModelFile) -> some View {
+        if file.events.isEmpty {
+            emptyContent("No commits recorded for this file in the scanned window.")
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(Array(file.events.reversed().enumerated()), id: \.offset) { _, event in
+                        let commit = model.commits[event.commit]
+                        let isCurrent = !state.isWorkingTree && state.commitIndex == event.commit
+                        Button {
+                            state.stopPlayback()
+                            state.setCommitIndex(event.commit)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    JRLBadge(
+                                        text: commit.short,
+                                        fill: isCurrent ? JRLColor.accent : JRLColor.bg,
+                                        foreground: isCurrent ? JRLColor.onAccent : JRLColor.accentText,
+                                        border: isCurrent ? JRLColor.border : JRLColor.borderSubtle
+                                    )
+                                    Text(verbatim: DateFormatting.shortDate(from: commit.date))
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(JRLColor.textMuted)
+                                    Spacer()
+                                    if event.add > 0 {
+                                        Text(verbatim: "+\(event.add)")
+                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                            .foregroundStyle(JRLColor.focus)
+                                    }
+                                    if event.del > 0 {
+                                        Text(verbatim: "-\(event.del)")
+                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                            .foregroundStyle(JRLColor.danger)
+                                    }
+                                }
+                                Text(verbatim: commit.subject)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(JRLColor.text)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Text(verbatim: commit.author)
+                                    .font(.caption2)
+                                    .foregroundStyle(JRLColor.textMuted)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                isCurrent ? JRLColor.accent.opacity(0.12) : JRLColor.surface,
+                                in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                                    .strokeBorder(isCurrent ? JRLColor.border : JRLColor.borderSubtle, lineWidth: isCurrent ? 1.5 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(12)
+            }
+            .background(JRLColor.bg)
+        }
+    }
+
+    // MARK: - Symbols & Imports Tab
+
+    private func symbolsTabView(model: CodeMapModel, file: ModelFile) -> some View {
+        let symbols = file.cur?.symbols ?? []
+        let outgoing = model.outgoingImports(for: file.path).map { model.files[$0] }
+        let incoming = model.incomingImports(for: file.path).map { model.files[$0] }
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Symbols section
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionHeading("SYMBOLS (\(symbols.count))")
+                    if symbols.isEmpty {
+                        Text(verbatim: "No symbols extracted for this file.")
+                            .font(.caption)
+                            .foregroundStyle(JRLColor.textMuted)
+                    } else {
+                        ForEach(symbols) { symbol in
+                            Button {
+                                state.jumpToLine(symbol.line)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    JRLBadge(
+                                        text: symbol.kind,
+                                        fill: JRLColor.bg,
+                                        foreground: JRLColor.accentText,
+                                        border: JRLColor.borderSubtle
+                                    )
+                                    Text(verbatim: symbol.parent.map { "\($0).\(symbol.name)" } ?? symbol.name)
+                                        .font(.system(.caption, design: .monospaced).weight(.medium))
+                                        .foregroundStyle(JRLColor.text)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Text(verbatim: "L\(symbol.line)")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(JRLColor.textMuted)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(JRLColor.surface, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                                        .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Outgoing imports
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionHeading("IMPORTS (\(outgoing.count))")
+                    if outgoing.isEmpty {
+                        Text(verbatim: "No internal repository imports.")
+                            .font(.caption)
+                            .foregroundStyle(JRLColor.textMuted)
+                    } else {
+                        importChipsList(files: outgoing, badgeColor: JRLColor.focus)
+                    }
+                }
+
+                // Incoming imports
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionHeading("IMPORTED BY (\(incoming.count))")
+                    if incoming.isEmpty {
+                        Text(verbatim: "Not imported by other files in this map.")
+                            .font(.caption)
+                            .foregroundStyle(JRLColor.textMuted)
+                    } else {
+                        importChipsList(files: incoming, badgeColor: JRLColor.accentText)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(JRLColor.bg)
+    }
+
+    private func sectionHeading(_ title: String) -> some View {
+        Text(verbatim: title)
+            .font(.system(.caption2, design: .monospaced).weight(.bold))
+            .tracking(1.2)
+            .foregroundStyle(JRLColor.accentText)
+    }
+
+    private func importChipsList(files: [ModelFile], badgeColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(files) { target in
+                Button {
+                    state.selectFile(target.path, frame: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.caption2)
+                            .foregroundStyle(badgeColor)
+                        Text(verbatim: target.path)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(JRLColor.text)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        Spacer()
+                        Image(systemName: "scope")
+                            .font(.caption2)
+                            .foregroundStyle(JRLColor.textMuted)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(JRLColor.surface, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                            .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func emptyContent(_ message: String) -> some View {
+        VStack {
+            Text(verbatim: message)
+                .font(.callout)
+                .foregroundStyle(JRLColor.textMuted)
+                .multilineTextAlignment(.center)
+                .padding(24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(JRLColor.bg)
+    }
+}
+
+private struct CodeLineRow: View {
+    let lineNumber: Int
+    let attributedCode: AttributedString
+    let isDirty: Bool
+    let isHighlighted: Bool
+    let blameCommitIndex: Int?
+    let sameBlameAsPrevious: Bool
+    let commits: [CommitRecord]
+    let onSelectCommit: (Int) -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            // Dirty line indicator bar
+            Rectangle()
+                .fill(isDirty ? JRLColor.accent3 : Color.clear)
+                .frame(width: 3, height: 17)
+
+            // Blame gutter
+            blameCell
+                .frame(width: 64, alignment: .leading)
+                .padding(.leading, 4)
+
+            // Line number
+            Text(verbatim: "\(lineNumber)")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(JRLColor.textMuted)
+                .frame(width: 38, alignment: .trailing)
+                .padding(.trailing, 8)
+
+            // Syntax-highlighted code line
+            Text(attributedCode)
+                .font(.system(size: 11.5, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Spacer(minLength: 16)
+        }
+        .padding(.vertical, 0.5)
+        .background(rowBackground)
+    }
+
+    @ViewBuilder
+    private var blameCell: some View {
+        if let idx = blameCommitIndex, idx >= 0, idx < commits.count {
+            let commit = commits[idx]
+            Button {
+                onSelectCommit(idx)
+            } label: {
+                Text(verbatim: sameBlameAsPrevious ? "·" : commit.short)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(sameBlameAsPrevious ? JRLColor.textMuted.opacity(0.4) : JRLColor.focus)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .help("\(commit.short) · \(commit.author) · \(DateFormatting.shortDate(from: commit.date))\n\(commit.subject)")
+        } else if blameCommitIndex == -1 {
+            Text(verbatim: "—")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(JRLColor.textMuted.opacity(0.4))
+                .help("Commit outside scanned history window")
+        } else {
+            Text(verbatim: "")
+        }
+    }
+
+    private var rowBackground: Color {
+        if isHighlighted { return JRLColor.accent.opacity(0.24) }
+        if isDirty { return JRLColor.accent3.opacity(0.18) }
+        return Color.clear
+    }
+}

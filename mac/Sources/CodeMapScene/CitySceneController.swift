@@ -38,6 +38,9 @@ final class CitySceneController {
     private static let maxStrataQuietEdgeSlabs = 1500
     private static let ghostOpacity: Float = 0.18
     private static let spotlightDimOpacity: Float = 0.28
+    private static let overlayDimOpacity: Float = 0.32
+    private static let maxBlastArcs = 240
+    private static let maxCycleArcs = 300
 
     // MARK: - Scene Hierarchy
 
@@ -75,6 +78,8 @@ final class CitySceneController {
     private var outgoingArcsEntity: ModelEntity?
     private var incomingArcsEntity: ModelEntity?
     private var couplingArcsEntity: ModelEntity?
+    private var blastArcsEntities: [ModelEntity] = []
+    private var cycleArcsEntity: ModelEntity?
 
     // Shared static unit geometry + material cache
     private let unitBoxMesh: MeshResource
@@ -546,6 +551,8 @@ final class CitySceneController {
             || previous?.selectedPath != input.selectedPath
             || previous?.spotlightPaths != input.spotlightPaths
             || previous?.model != input.model
+            || previous?.blastRadius != input.blastRadius
+            || previous?.showCycles != input.showCycles
         let couplingToggleChanged = previous?.showTemporalCoupling != input.showTemporalCoupling
 
         let presetChanged = previous != nil && previous?.cameraPreset != input.cameraPreset
@@ -847,6 +854,10 @@ final class CitySceneController {
         let isLargeRepo = model.files.count > Self.largeRepoEdgeThreshold
         let spotlightSet = input.spotlightPaths
         let hasSpotlight = spotlightSet != nil
+        let blast = input.blastRadius
+        let showCycles = input.showCycles
+        let cyclicFiles = model.cycles.files
+        let hasAnalysisOverlay = showCycles || (blast != nil)
 
         for slotIdx in towerSlots.indices {
             let fileIndex = towerSlots[slotIdx].fileIndex
@@ -893,31 +904,51 @@ final class CitySceneController {
                 towerSlots[slotIdx].container.transform = targetTransform
             }
 
-            let fillColor = ThemePalette.lensColor(
-                model: model,
-                fileIndex: fileIndex,
-                commit: k,
-                lens: input.lens,
-                scheme: input.scheme
-            )
-
+            // Compute fill color & architectural emphasis
             let isSelected = (input.selectedPath == file.path)
             let isSpotlit = spotlightSet?.contains(file.path) ?? false
-            let isLit = (input.lens != .change) || (state != .clean) || isSelected || isSpotlit
-            let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected)
+            let isCyclic = showCycles && cyclicFiles.contains(file.path)
+            let blastHop = blast?.distances[file.path]
+            let isBlastOrigin = (blast != nil) && isSelected
+            let isOverlayHit = isCyclic || (blastHop != nil) || isBlastOrigin
+
+            let fillColor: CodeMapCore.RGBColor
+            if isCyclic {
+                fillColor = palette.cycleFill
+            } else if let hop = blastHop {
+                fillColor = palette.blastColor(forHop: hop)
+            } else {
+                fillColor = ThemePalette.lensColor(
+                    model: model,
+                    fileIndex: fileIndex,
+                    commit: k,
+                    lens: input.lens,
+                    scheme: input.scheme
+                )
+            }
+
+            let isLit = (input.lens != .change) || (state != .clean) || isSelected || isSpotlit || isOverlayHit
+            let isOverlayMuted = hasAnalysisOverlay && !isOverlayHit && !isSelected
+            let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected) || isOverlayMuted
 
             let focusOpacity: Float = focusXform.ghost ? Self.ghostOpacity : 1.0
             let spotOpacity: Float = (hasSpotlight && !isSpotlit && !isSelected) ? Self.spotlightDimOpacity : 1.0
-            let combinedGhost = focusOpacity * spotOpacity
+            let overlayOpacity: Float = isOverlayMuted ? Self.overlayDimOpacity : 1.0
+            let combinedGhost = focusOpacity * spotOpacity * overlayOpacity
             let fillOpacity: Float = isDimmed ? (0.96 * combinedGhost) : 1.0
 
             towerSlots[slotIdx].fillEntity.model?.materials = [
                 materials.matte(color: fillColor, opacity: fillOpacity)
             ]
 
-            let shouldShowEdge = !isLargeRepo || isLit || isSelected || isSpotlit
-            let edgeColor = (isLit || isSpotlit || isSelected) ? palette.activeEdge : palette.cleanEdge
-            let edgeOpacity = (isLit || isSpotlit || isSelected ? 1.0 : 0.72) * combinedGhost
+            let shouldShowEdge = !isLargeRepo || isLit || isSelected || isSpotlit || isOverlayHit
+            let edgeColor: CodeMapCore.RGBColor
+            if isCyclic {
+                edgeColor = palette.cycleEdge
+            } else {
+                edgeColor = (isLit || isSpotlit || isSelected || isOverlayHit) ? palette.activeEdge : palette.cleanEdge
+            }
+            let edgeOpacity = (isLit || isSpotlit || isSelected || isOverlayHit ? 1.0 : 0.72) * combinedGhost
             towerSlots[slotIdx].normalEdgeColor = edgeColor
             towerSlots[slotIdx].normalEdgeOpacity = edgeOpacity
             towerSlots[slotIdx].normalEdgeVisible = shouldShowEdge
@@ -1328,6 +1359,20 @@ final class CitySceneController {
         couplingArcs.isEnabled = false
         selectionRoot.addChild(couplingArcs)
         couplingArcsEntity = couplingArcs
+
+        blastArcsEntities = (1...4).map { hop in
+            let entity = ModelEntity()
+            entity.name = "BlastArcsHop\(hop)"
+            entity.isEnabled = false
+            selectionRoot.addChild(entity)
+            return entity
+        }
+
+        let cycleArcs = ModelEntity()
+        cycleArcs.name = "CycleImportArcs"
+        cycleArcs.isEnabled = false
+        selectionRoot.addChild(cycleArcs)
+        cycleArcsEntity = cycleArcs
     }
 
     private func updateSelectionAndArcs(input: CitySceneInput, palette: ScenePalette) {
@@ -1411,14 +1456,92 @@ final class CitySceneController {
             outgoingArcsEntity?.isEnabled = false
         }
 
-        if let inMesh = ProceduralMeshes.makeBezierArcsMesh(arcs: incomingPairs, radius: arcRadius) {
-            incomingArcsEntity?.model = ModelComponent(
-                mesh: inMesh,
-                materials: [materials.unlit(color: palette.arcIn, opacity: 0.95, doubleSided: false)]
-            )
-            incomingArcsEntity?.isEnabled = true
-        } else {
+        // Transitive blast-radius arcs (grouped by hop tier 1..4 for concentric coloring & opacity tapering)
+        if let blast = input.blastRadius {
             incomingArcsEntity?.isEnabled = false
+            var buckets: [[(start: SIMD3<Float>, end: SIMD3<Float>)]] = [[], [], [], []]
+            var drawn = 0
+            for edge in blast.edges {
+                if drawn >= Self.maxBlastArcs { break }
+                guard let fromIdx = model.byPath[edge.from],
+                      let toIdx = model.byPath[edge.to],
+                      let fromAnchor = activeAnchor(forFileIndex: fromIdx, viewMode: mode),
+                      let toAnchor = activeAnchor(forFileIndex: toIdx, viewMode: mode)
+                else { continue }
+                let bucket = max(0, min(edge.depth - 1, buckets.count - 1))
+                buckets[bucket].append((start: fromAnchor.arcPoint, end: toAnchor.arcPoint))
+                drawn += 1
+            }
+
+            let hopOpacities: [Float] = [0.95, 0.80, 0.65, 0.50]
+            for (idx, entity) in blastArcsEntities.enumerated() {
+                if let mesh = ProceduralMeshes.makeBezierArcsMesh(arcs: buckets[idx], radius: arcRadius) {
+                    entity.model = ModelComponent(
+                        mesh: mesh,
+                        materials: [
+                            materials.unlit(
+                                color: palette.blastArcColor(forHop: idx + 1),
+                                opacity: hopOpacities[idx],
+                                doubleSided: false
+                            )
+                        ]
+                    )
+                    entity.isEnabled = true
+                } else {
+                    entity.isEnabled = false
+                }
+            }
+        } else {
+            for entity in blastArcsEntities {
+                entity.isEnabled = false
+            }
+
+            if let inMesh = ProceduralMeshes.makeBezierArcsMesh(arcs: incomingPairs, radius: arcRadius) {
+                incomingArcsEntity?.model = ModelComponent(
+                    mesh: inMesh,
+                    materials: [materials.unlit(color: palette.arcIn, opacity: 0.95, doubleSided: false)]
+                )
+                incomingArcsEntity?.isEnabled = true
+            } else {
+                incomingArcsEntity?.isEnabled = false
+            }
+        }
+
+        // Bold coral circular import arcs when Cycles mode is active
+        if input.showCycles, !model.cycles.edges.isEmpty {
+            var cyclePairs: [(start: SIMD3<Float>, end: SIMD3<Float>)] = []
+            var selfLoops: [SIMD3<Float>] = []
+            var drawn = 0
+            for edge in model.cycles.edges {
+                if drawn >= Self.maxCycleArcs { break }
+                guard let fromIdx = model.byPath[edge.from],
+                      let toIdx = model.byPath[edge.to],
+                      let fromAnchor = activeAnchor(forFileIndex: fromIdx, viewMode: mode),
+                      let toAnchor = activeAnchor(forFileIndex: toIdx, viewMode: mode)
+                else { continue }
+                if fromIdx == toIdx {
+                    selfLoops.append(fromAnchor.arcPoint)
+                } else {
+                    cyclePairs.append((start: fromAnchor.arcPoint, end: toAnchor.arcPoint))
+                }
+                drawn += 1
+            }
+
+            if let cycleMesh = ProceduralMeshes.makeBezierArcsMesh(
+                arcs: cyclePairs,
+                selfLoops: selfLoops,
+                radius: arcRadius * 1.15
+            ) {
+                cycleArcsEntity?.model = ModelComponent(
+                    mesh: cycleMesh,
+                    materials: [materials.unlit(color: palette.cycleArc, opacity: 0.96, doubleSided: false)]
+                )
+                cycleArcsEntity?.isEnabled = true
+            } else {
+                cycleArcsEntity?.isEnabled = false
+            }
+        } else {
+            cycleArcsEntity?.isEnabled = false
         }
 
         if let couplingMesh = ProceduralMeshes.makeDashedBezierArcsMesh(arcs: couplingPairs, radius: arcRadius * 0.92) {

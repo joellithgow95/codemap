@@ -84,6 +84,11 @@ public struct ScenePalette: Sendable, Equatable {
     public let arcOut: RGBColor
     public let arcIn: RGBColor
     public let arcCoupling: RGBColor
+    public let blastStops: [RGBColor]
+    public let blastArcStops: [RGBColor]
+    public let cycleFill: RGBColor
+    public let cycleEdge: RGBColor
+    public let cycleArc: RGBColor
     public let graphEdgeQuiet: RGBColor
     public let graphEdgeQuietTo: RGBColor
     public let graphEdgeHot: RGBColor
@@ -99,6 +104,18 @@ public struct ScenePalette: Sendable, Equatable {
 
     public func langColor(for lang: String) -> RGBColor {
         langColors[lang] ?? langColors["text"] ?? cleanFill
+    }
+
+    public func blastColor(forHop hop: Int) -> RGBColor {
+        guard !blastStops.isEmpty else { return arcIn }
+        let idx = max(0, min(hop - 1, blastStops.count - 1))
+        return blastStops[idx]
+    }
+
+    public func blastArcColor(forHop hop: Int) -> RGBColor {
+        guard !blastArcStops.isEmpty else { return arcIn }
+        let idx = max(0, min(hop - 1, blastArcStops.count - 1))
+        return blastArcStops[idx]
     }
 }
 
@@ -131,6 +148,21 @@ public enum ThemePalette: Sendable {
         arcOut: RGBColor(hex: 0x14706A),
         arcIn: RGBColor(hex: 0xB42A2A),
         arcCoupling: RGBColor(hex: 0x9A5600),
+        blastStops: [
+            RGBColor(hex: 0xFF6B6B),
+            RGBColor(hex: 0xF5A07A),
+            RGBColor(hex: 0xFFE66D),
+            RGBColor(hex: 0xF3ECC8),
+        ],
+        blastArcStops: [
+            RGBColor(hex: 0xB42A2A),
+            RGBColor(hex: 0xD96543),
+            RGBColor(hex: 0xD49B2A),
+            RGBColor(hex: 0x9A8255),
+        ],
+        cycleFill: RGBColor(hex: 0xC81E1E),
+        cycleEdge: RGBColor(hex: 0x111111),
+        cycleArc: RGBColor(hex: 0xC81E1E),
         graphEdgeQuiet: RGBColor(r: 0.65, g: 0.65, b: 0.65),
         graphEdgeQuietTo: RGBColor(r: 0.25, g: 0.25, b: 0.25),
         graphEdgeHot: RGBColor(r: 0.95, g: 0.42, b: 0.42),
@@ -199,6 +231,21 @@ public enum ThemePalette: Sendable {
         arcOut: RGBColor(hex: 0x4ECDC4),
         arcIn: RGBColor(hex: 0xFF6B6B),
         arcCoupling: RGBColor(hex: 0xF5B841),
+        blastStops: [
+            RGBColor(hex: 0xFF6B6B),
+            RGBColor(hex: 0xE88B5A),
+            RGBColor(hex: 0xD6B85A),
+            RGBColor(hex: 0x6E5D3B),
+        ],
+        blastArcStops: [
+            RGBColor(hex: 0xFF6B6B),
+            RGBColor(hex: 0xF28F52),
+            RGBColor(hex: 0xFFE66D),
+            RGBColor(hex: 0xA89658),
+        ],
+        cycleFill: RGBColor(hex: 0xFF6B6B),
+        cycleEdge: RGBColor(hex: 0xF8F8F8),
+        cycleArc: RGBColor(hex: 0xFF6B6B),
         graphEdgeQuiet: RGBColor(r: 0.25, g: 0.25, b: 0.25),
         graphEdgeQuietTo: RGBColor(r: 0.45, g: 0.45, b: 0.45),
         graphEdgeHot: RGBColor(r: 1.0, g: 0.42, b: 0.42),

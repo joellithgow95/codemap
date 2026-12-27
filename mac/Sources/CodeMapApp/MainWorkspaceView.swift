@@ -55,9 +55,14 @@ struct MainWorkspaceView: View {
             }
         }
         .overlay(alignment: .top) {
-            topToolbar
-                .padding(.top, 12)
-                .padding(.horizontal, 14)
+            VStack(alignment: .leading, spacing: 8) {
+                topToolbar
+                if state.showCycles {
+                    cyclesFloatingPanel
+                }
+            }
+            .padding(.top, 12)
+            .padding(.horizontal, 14)
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 10) {
@@ -242,6 +247,11 @@ struct MainWorkspaceView: View {
                     toolbarDivider
                 }
 
+                // Circular import cycles toggle
+                cyclesToolbarButton
+
+                toolbarDivider
+
                 // Quick file search
                 Button {
                     state.isSearchPresented = true
@@ -280,6 +290,137 @@ struct MainWorkspaceView: View {
             .frame(width: 1, height: 18)
     }
 
+    private var cyclesToolbarButton: some View {
+        let cycles = state.importCycles
+        let cycleColor = ThemePalette.palette(for: state.resolvedScheme).cycleFill.displayColor
+        let hasCycles = !cycles.isEmpty
+        return Button {
+            state.toggleCycles()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90")
+                    .font(.caption.weight(.semibold))
+                Text(verbatim: "Cycles")
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                Text(verbatim: "\(cycles.groups.count)")
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                        state.showCycles
+                            ? JRLColor.surface
+                            : (hasCycles ? cycleColor : JRLColor.surface),
+                        in: RoundedRectangle(cornerRadius: 3)
+                    )
+                    .foregroundStyle(
+                        state.showCycles
+                            ? JRLColor.text
+                            : (hasCycles ? JRLColor.onAccent : JRLColor.textMuted)
+                    )
+            }
+            .foregroundStyle(state.showCycles ? JRLColor.onAccent : JRLColor.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                state.showCycles ? cycleColor : JRLColor.bg,
+                in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius - 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius - 1)
+                    .strokeBorder(
+                        state.showCycles ? JRLColor.border : JRLColor.borderSubtle,
+                        lineWidth: state.showCycles ? 1.5 : 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .help(
+            hasCycles
+                ? "Highlight circular import cycles (\(cycles.groups.count) cycles · \(cycles.files.count) files) [C]"
+                : "No circular import cycles detected [C]"
+        )
+    }
+
+    private var cyclesFloatingPanel: some View {
+        let cycles = state.importCycles
+        let cycleColor = ThemePalette.palette(for: state.resolvedScheme).cycleFill.displayColor
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(
+                    verbatim: cycles.isEmpty
+                        ? "CYCLES · NONE"
+                        : "CYCLES · \(cycles.groups.count) (\(cycles.files.count) FILES)"
+                )
+                .font(.system(.caption2, design: .monospaced).weight(.bold))
+                .tracking(1.0)
+                .foregroundStyle(cycleColor)
+
+                Spacer()
+
+                JRLIconButton(systemImage: "xmark", help: "Hide import cycles") {
+                    state.showCycles = false
+                }
+            }
+
+            Divider().overlay(JRLColor.borderSubtle)
+
+            if cycles.isEmpty {
+                Text(verbatim: "No circular import cycles detected.")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(JRLColor.textMuted)
+                    .padding(.vertical, 4)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(cycles.groups.enumerated()), id: \.offset) { idx, group in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(
+                                    verbatim: group.count == 1
+                                        ? "SELF-LOOP #\(idx + 1)"
+                                        : "CYCLE #\(idx + 1) · \(group.count) files"
+                                )
+                                .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                .foregroundStyle(cycleColor)
+
+                                ForEach(group, id: \.self) { path in
+                                    let isSelected = state.selectedPath == path
+                                    Button {
+                                        state.selectFile(path, frame: true)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Rectangle()
+                                                .fill(cycleColor)
+                                                .frame(width: 6, height: 6)
+                                                .overlay(Rectangle().strokeBorder(JRLColor.border, lineWidth: 0.6))
+                                            Text(verbatim: path)
+                                                .font(.system(.caption, design: .monospaced))
+                                                .foregroundStyle(JRLColor.text)
+                                                .lineLimit(1)
+                                                .truncationMode(.head)
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            isSelected ? JRLColor.accent.opacity(0.18) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 3)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 200)
+            }
+        }
+        .padding(10)
+        .frame(width: 290, alignment: .leading)
+        .jrlPanel(JRLColor.surface.opacity(0.96), depth: 2, border: cycleColor)
+    }
+
     private var dropOverlay: some View {
         ZStack {
             JRLColor.bg.opacity(0.65)
@@ -316,6 +457,9 @@ struct MainWorkspaceView: View {
             return .handled
         case "b", "B":
             state.showTemporalCoupling.toggle()
+            return .handled
+        case "c", "C":
+            state.toggleCycles()
             return .handled
         case "/":
             state.isSearchPresented = true

@@ -7,7 +7,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 
-import { buildModel, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
+import { buildModel, computeBlastRadius, computeImportCycles, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
 import { getTheme, onSchemeChange } from './theme.js'
 import { feedbackUrl } from './feedback.js'
 import { highlightLines } from './highlight.js'
@@ -175,6 +175,8 @@ const source = await loadSource()
 const { manifest, ctx: ghCtx } = source
 const repoName = source.name
 const model = buildModel(source.doc)
+const cycles = model.cycles ?? computeImportCycles(model)
+const cycleEdgeSet = new Set(cycles.edges.map((e) => `${e.from}\0${e.to}`))
 $('loading').hidden = true
 const { files, count, commits } = model
 const remoteFetch = ghCtx
@@ -213,6 +215,31 @@ const state = {
   showCoupling: true,
   // User override for the inspector's Coupled Files drawer (null = auto-open on desktop when present).
   couplingOpen: null,
+  // Transitive blast-radius analysis (1 | 2 | 3 | Infinity) and circular import cycle highlight.
+  blastDepth: 1,
+  blastOn: false,
+  showCycles: false,
+}
+
+const BLAST_DEPTHS = [
+  { value: 1, label: '1' },
+  { value: 2, label: '2' },
+  { value: 3, label: '3' },
+  { value: Infinity, label: 'All' },
+]
+
+function activeSceneBlast() {
+  if (!state.selected) return null
+  if (!state.blastOn && state.blastDepth <= 1) return null
+  return computeBlastRadius(model, state.selected.path, state.blastDepth)
+}
+
+function blastHopColor(hop) {
+  return theme.blastStops[Math.min(Math.max(0, hop - 1), theme.blastStops.length - 1)]
+}
+
+function blastArcColor(hop) {
+  return theme.blastArcStops[Math.min(Math.max(0, hop - 1), theme.blastArcStops.length - 1)]
 }
 
 const city = layoutCity(files)
@@ -457,6 +484,9 @@ const maxChurn = Math.max(1, ...files.map((f) => f.events.reduce((s, e) => s + e
 function applyState() {
   const k = state.k
   computeFocus()
+  const blast = activeSceneBlast()
+  const hasAnalysisOverlay = state.showCycles || !!blast
+  const OVERLAY_DIM = 0.32
   files.forEach((file) => {
     const st = stateAt(file, k, count)
     const exists = existsAt(file, k, count) || st === 'deleted'
@@ -465,15 +495,31 @@ function applyState() {
     file.exists = exists
     file.vis.target = exists ? towerHeight(Math.max(loc, 1)) : 0
     file.vis.rTarget = exists ? nodeRadius(Math.max(loc, 1)) : 0
-    file.color = lensColor(file, k)
+    const isCyclic = state.showCycles && cycles.files.has(file.path)
+    const blastHop = blast?.distances.get(file.path) ?? 0
+    const isBlastOrigin = !!blast && file === state.selected
+    if (isCyclic) {
+      file.color = new THREE.Color(theme.cycleFill)
+    } else if (blastHop > 0) {
+      file.color = new THREE.Color(blastHopColor(blastHop))
+    } else {
+      file.color = lensColor(file, k)
+    }
     const lit = state.lens !== 'change' || st !== 'clean'
-    file.lit = lit
+    const overlayHit = isCyclic || blastHop > 0 || isBlastOrigin
+    file.lit = lit || overlayHit
     // A guide step spotlights some files: those read as lit, everything else fades back.
     const spotted = !!state.spotlight?.has(file)
-    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted)
+    const overlayMuted = hasAnalysisOverlay && !overlayHit && file !== state.selected
+    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted) || overlayMuted
     const spot = state.spotlight && !spotted ? SPOT_DIM : 1
-    const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot
-    file.edgeColor = new THREE.Color(lit || spotted ? theme.activeEdge : theme.cleanEdge)
+    const overlayFade = overlayMuted ? OVERLAY_DIM : 1
+    const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot * overlayFade
+    if (isCyclic) {
+      file.edgeColor = new THREE.Color(theme.cycleEdge)
+    } else {
+      file.edgeColor = new THREE.Color(lit || spotted || overlayHit ? theme.activeEdge : theme.cleanEdge)
+    }
     file.mats.forEach(({ material, kind }) => {
       if (kind === 'fill') {
         material.color.copy(file.color)
@@ -481,19 +527,23 @@ function applyState() {
         material.depthWrite = !dimmed
       } else {
         material.color.copy(file.edgeColor)
-        material.userData.base = (lit || spotted ? 1 : 0.72) * ghost
+        material.userData.base = (lit || spotted || overlayHit ? 1 : 0.72) * ghost
       }
     })
     file.slabs.forEach((slab) => {
       const shown = slab.ev.commit <= Math.min(k, count - 1)
       slab.group.visible = shown && state.view === 'strata'
       const hot = slab.ev.commit === k
-      const color = commitColor(slab.ev.commit)
-      slab.mats.edge.color.set(hot ? theme.activeEdge : theme.cleanEdge)
+      const color = isCyclic
+        ? new THREE.Color(theme.cycleFill)
+        : blastHop > 0
+          ? new THREE.Color(blastHopColor(blastHop))
+          : commitColor(slab.ev.commit)
+      slab.mats.edge.color.set(isCyclic ? theme.cycleEdge : hot || overlayHit ? theme.activeEdge : theme.cleanEdge)
       slab.mats.fill.color.copy(color)
-      slab.mats.fill.opacity = (hot ? 0.96 : 0.88) * ghost
+      slab.mats.fill.opacity = (hot || overlayHit ? 0.96 : 0.88) * ghost
       slab.mats.fill.depthWrite = !dimmed
-      slab.mats.edge.opacity = (hot ? 1 : 0.75) * ghost
+      slab.mats.edge.opacity = (hot || overlayHit ? 1 : 0.75) * ghost
     })
     const shownSlabs = file.slabs.filter((s) => s.ev.commit <= Math.min(k, count - 1))
     file.strata.group.userData.height = shownSlabs.reduce((s, sl) => s + sl.group.scale.y + 0.04, 0)
@@ -507,15 +557,32 @@ function updateGraphEdges() {
   const { positions, colors, lines } = graphEdges
   const bg = scene.background
   const bgRgb = [bg.r, bg.g, bg.b]
+  const blast = activeSceneBlast()
+  const blastEdgeMap = blast ? new Map(blast.edges.map((e) => [`${e.from}\0${e.to}`, e.depth])) : null
   graph.edges.forEach(([from, to], i) => {
     const visible = from.exists && to.exists
     const a = from.vis.node
     const b = to.vis.node
+    const key = `${from.path}\0${to.path}`
+    const isCycleEdge = state.showCycles && cycleEdgeSet.has(key)
+    const blastDepth = blastEdgeMap?.get(key) ?? 0
     const hot = from.lit && to.lit && state.lens === 'change'
     positions.set(visible ? [a.x, a.y, a.z, b.x, b.y, b.z] : [0, -999, 0, 0, -999, 0], i * 6)
-    const from_c = hot ? theme.graphEdgeHot : theme.graphEdgeQuiet
-    const to_c = hot ? theme.graphEdgeHotTo : theme.graphEdgeQuietTo
-    const dim = from.focus.ghost || to.focus.ghost ? GHOST_OPACITY : 1
+    let from_c = hot ? theme.graphEdgeHot : theme.graphEdgeQuiet
+    let to_c = hot ? theme.graphEdgeHotTo : theme.graphEdgeQuietTo
+    let dim = from.focus.ghost || to.focus.ghost ? GHOST_OPACITY : 1
+    if (isCycleEdge) {
+      from_c = theme.graphEdgeCycle
+      to_c = theme.graphEdgeCycle
+      dim = 1
+    } else if (blastDepth > 0) {
+      const c = new THREE.Color(blastArcColor(blastDepth))
+      from_c = [c.r, c.g, c.b]
+      to_c = [c.r, c.g, c.b]
+      dim = Math.max(0.45, 1 - (blastDepth - 1) * 0.18)
+    } else if (state.showCycles || blast) {
+      dim *= 0.28
+    }
     // Blend dimmed edges toward the scene background so they recede in both Light and Dark modes.
     colors.set(
       [...from_c, ...to_c].map((c, idx) => bgRgb[idx % 3] + (c - bgRgb[idx % 3]) * dim),
@@ -533,19 +600,48 @@ function rebuildLinks() {
     line.material.dispose()
   })
   groups.links.clear()
-  const spotlit = state.spotlight ? [...state.spotlight] : []
-  const file = state.selected ?? (spotlit.length === 1 ? spotlit[0] : null)
-  if (!file && spotlit.length < 2) return
-  const arc = (a, b, color) => {
+  const arc = (a, b, color, opacity = 0.95) => {
     const mid = a.clone().lerp(b, 0.5)
     mid.y += 3 + a.distanceTo(b) * 0.25
     const pts = new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(32)
     const line = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity }),
     )
     groups.links.add(line)
   }
+  const selfLoopArc = (p, color, opacity = 0.95) => {
+    const r = 1.6
+    const pts = []
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2
+      pts.push(new THREE.Vector3(p.x + Math.sin(a) * r, p.y + 0.3 + (1 - Math.cos(a)) * r * 0.85, p.z + Math.sin(a) * r * 0.45))
+    }
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity }),
+    )
+    groups.links.add(line)
+  }
+
+  // Circular import arcs in bold coral when Cycles mode is enabled.
+  if (state.showCycles && cycles.edges.length) {
+    const MAX_CYCLE_ARCS = 300
+    let drawn = 0
+    for (const edge of cycles.edges) {
+      if (drawn >= MAX_CYCLE_ARCS) break
+      const from = model.byPath.get(edge.from)
+      const to = model.byPath.get(edge.to)
+      if (!from?.exists || !to?.exists) continue
+      if (from === to) selfLoopArc(currentPosition(from), theme.cycleArc, 0.95)
+      else arc(currentPosition(from), currentPosition(to), theme.cycleArc, 0.95)
+      drawn++
+    }
+  }
+
+  const spotlit = state.spotlight ? [...state.spotlight] : []
+  const file = state.selected ?? (spotlit.length === 1 ? spotlit[0] : null)
+  if (!file && spotlit.length < 2) return
   if (!file) {
     // Several spotlit files: draw how they import one another, which is the flow a step points at.
     spotlit.forEach((a) =>
@@ -564,10 +660,29 @@ function rebuildLinks() {
   const from = currentPosition(file)
   file.cur.imports.forEach((p) => {
     const other = model.byPath.get(p)
-    if (other?.exists) arc(from, currentPosition(other), theme.arcOut)
+    if (other?.exists && other !== file) arc(from, currentPosition(other), theme.arcOut)
   })
+
+  const blast = activeSceneBlast()
+  if (blast) {
+    // Draw shortest-hop BFS spanning edges colored by depth, tapering opacity so deep waves stay readable.
+    const MAX_BLAST_ARCS = 240
+    const hopOpacities = [0.95, 0.8, 0.65, 0.5]
+    let drawn = 0
+    for (const edge of blast.edges) {
+      if (drawn >= MAX_BLAST_ARCS) break
+      const src = model.byPath.get(edge.from)
+      const dst = model.byPath.get(edge.to)
+      if (!src?.exists || !dst?.exists) continue
+      const op = hopOpacities[Math.min(edge.depth - 1, hopOpacities.length - 1)]
+      arc(currentPosition(src), currentPosition(dst), blastArcColor(edge.depth), op)
+      drawn++
+    }
+    return
+  }
+
   files
-    .filter((f) => f.cur?.imports.includes(file.path) && f.exists)
+    .filter((f) => f.cur?.imports.includes(file.path) && f.exists && f !== file)
     .forEach((f) => arc(currentPosition(f), from, theme.arcIn))
   if (state.showCoupling && file.coupled?.length) addCouplingArcs(file)
 }
@@ -662,7 +777,7 @@ function updateNameTags() {
   const reach2 = (city.size * 1.2) ** 2
   const cov = covered() // keep tags out from under the dock, timeline and file panel
   // The label layer paints over the HUD, so skip any tag that would land on a visible HUD box.
-  const huds = ['hud-tree', 'hud-views', 'hud-camera', 'hud-legend', 'hud-timeline', 'guide']
+  const huds = ['hud-tree', 'hud-cycles', 'hud-views', 'hud-camera', 'hud-legend', 'hud-timeline', 'guide']
     .map((id) => $(id))
     .filter((e) => e && e.getClientRects().length)
     .map((e) => e.getBoundingClientRect())
@@ -1087,6 +1202,7 @@ function initPanelResize() {
 initPanelResize()
 
 function select(file, { focus = false } = {}) {
+  const prevBlastActive = !!activeSceneBlast()
   state.selected = file
   if (file) {
     renderPanel()
@@ -1099,9 +1215,75 @@ function select(file, { focus = false } = {}) {
     $('panel').classList.add('closed')
     document.body.classList.remove('panel-open')
   }
-  refreshSelection()
-  renderTree()
-  renderLegend()
+  if (prevBlastActive || activeSceneBlast()) applyState()
+  else {
+    refreshSelection()
+    renderTree()
+    renderLegend()
+    if (state.showCycles) renderCyclesPanel()
+  }
+}
+
+function setBlastDepth(depth) {
+  state.blastDepth = depth
+  if (depth > 1) state.blastOn = true
+  else if (!state.blastOn) state.blastOn = true
+  applyState()
+  if (state.selected) renderPanel()
+}
+
+function toggleBlast() {
+  state.blastOn = !state.blastOn
+  if (!state.blastOn) state.blastDepth = 1
+  applyState()
+  if (state.selected) renderPanel()
+}
+
+function toggleCycles(force = null) {
+  state.showCycles = force === null ? !state.showCycles : !!force
+  applyState()
+  renderCyclesPanel()
+}
+
+function renderCyclesPanel() {
+  const btn = $('cycles-toggle')
+  const badge = $('cycles-badge')
+  const panel = $('hud-cycles')
+  badge.textContent = String(cycles.groups.length)
+  badge.classList.toggle('has-cycles', cycles.groups.length > 0)
+  btn.classList.toggle('active', state.showCycles)
+  btn.title = cycles.groups.length
+    ? `${cycles.groups.length} circular import ${cycles.groups.length === 1 ? 'cycle' : 'cycles'} (${cycles.files.size} files)`
+    : 'no circular import cycles detected'
+  panel.hidden = !state.showCycles
+  if (!state.showCycles) return
+  $('cycles-title').textContent = cycles.groups.length
+    ? `CYCLES · ${cycles.groups.length} (${cycles.files.size} files)`
+    : 'CYCLES · NONE'
+  const list = $('cycles-list')
+  if (!cycles.groups.length) {
+    list.innerHTML = '<div class="dim">No circular import cycles detected.</div>'
+    return
+  }
+  list.innerHTML = cycles.groups
+    .map((group, idx) => {
+      const label = group.length === 1 ? `SELF-LOOP #${idx + 1}` : `CYCLE #${idx + 1} · ${group.length} files`
+      const rows = group
+        .map((p) => {
+          const sel = state.selected?.path === p ? ' sel' : ''
+          return `<button class="cycle-row${sel}" data-cycle-path="${esc(p)}" title="${esc(p)}"><span class="cycle-dot"></span><span class="nm">${esc(p)}</span></button>`
+        })
+        .join('')
+      return `<div class="cycle-group"><div class="cycle-group-head">${label}</div>${rows}</div>`
+    })
+    .join('')
+  list.querySelectorAll('[data-cycle-path]').forEach((el) => {
+    el.onclick = () => {
+      const target = model.byPath.get(el.dataset.cyclePath)
+      if (target) select(target, { focus: true })
+    }
+  })
+>>>>>>> 7ef01c8 (feat: add transitive blast radius and import cycle detection)
 }
 
 function fmtTooltip(file) {
@@ -1264,6 +1446,7 @@ function refreshHud() {
   }
   renderTree()
   renderLegend()
+  renderCyclesPanel()
 }
 
 const CHANGE_TAGS = { added: '+', untracked: '?', modified: '~', staged: '●', deleted: '−' }
@@ -1389,6 +1572,19 @@ function renderLegend() {
               ['recent', theme.ageStops[2]],
               ['just moved', theme.ageStops[4]],
             ]
+  const overlayItems = []
+  if (state.showCycles) {
+    overlayItems.push(['import cycle', theme.cycleFill])
+  }
+  if (activeSceneBlast()) {
+    overlayItems.push(
+      ['blast hop 1', theme.blastStops[0]],
+      ['blast hop 2', theme.blastStops[1]],
+      ['blast hop 3', theme.blastStops[2]],
+      ['blast hop 4+', theme.blastStops[3]],
+    )
+  }
+  const allItems = [...overlayItems, ...items]
   const extra =
     state.view === 'strata'
       ? '<div class="dim">slab height = lines changed; slab hue = commit</div>'
@@ -1400,7 +1596,7 @@ function renderLegend() {
       ? `<div class="legend-arc"><i class="dashed" style="color:${theme.arcCoupling}"></i>co-change bridge</div>`
       : ''
   $('hud-legend').innerHTML =
-    items.map(([label, color]) => `<div><i style="color:${color}"></i>${esc(label)}</div>`).join('') + couplingKey + extra
+    allItems.map(([label, color]) => `<div><i style="color:${color}"></i>${esc(label)}</div>`).join('') + couplingKey + extra
 }
 
 let flashLine = null
@@ -1412,6 +1608,7 @@ function renderPanel() {
   const del = file.events.reduce((s, e) => s + e.del, 0)
   const authors = file.cur?.authors.join(', ') || '—'
   $('panel-meta').innerHTML = `<span><b>${file.lang}</b></span><span><b>${file.cur?.loc ?? 0}</b> lines</span><span><b>${file.events.length}</b> commits</span><span><span class="add">+${add}</span> <span class="del">−${del}</span></span><span>${esc(authors)}</span>${file.cur && file.cur.status !== 'clean' ? `<span class="mod">${file.cur.status.toUpperCase()}</span>` : ''}${file.deleted ? '<span class="del">DELETED</span>' : ''}`
+  renderBlastBar(file)
   renderCoupledSection(file)
   document.querySelectorAll('#panel-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab))
   const body = $('panel-body')
@@ -1467,6 +1664,27 @@ function renderCoupledSection(file) {
       if (target) select(target, { focus: true })
     }
   })
+}
+
+function renderBlastBar(file) {
+  const bar = $('panel-blast')
+  const blast = computeBlastRadius(model, file.path, state.blastDepth)
+  const shadingOn = !!activeSceneBlast()
+  const inCycle = cycles.files.has(file.path)
+  const depthBtns = BLAST_DEPTHS.map((d) => {
+    const active = state.blastDepth === d.value ? ' active' : ''
+    const key = d.value === Infinity ? 'all' : String(d.value)
+    return `<button class="chip blast-depth${active}" data-blast-depth="${key}" title="blast radius depth: ${d.label}">${d.label}</button>`
+  }).join('')
+  const filesWord = blast.fileCount === 1 ? 'file' : 'files'
+  const districtsWord = blast.districtCount === 1 ? 'district' : 'districts'
+  bar.innerHTML = `<div class="blast-controls"><button class="chip ${shadingOn ? 'active' : ''}" id="blast-toggle" title="shade downstream towers by hop distance">BLAST</button>${depthBtns}${inCycle ? '<button class="cycle-pill" id="blast-cycle-pill" title="this file is part of a circular import cycle — click to highlight">CYCLE</button>' : ''}</div><div class="blast-reach">Reaches <b>${blast.fileCount}</b> ${filesWord} · <b>${blast.districtCount}</b> ${districtsWord}</div>`
+  $('blast-toggle').onclick = toggleBlast
+  bar.querySelectorAll('[data-blast-depth]').forEach((b) => {
+    b.onclick = () => setBlastDepth(b.dataset.blastDepth === 'all' ? Infinity : Number(b.dataset.blastDepth))
+  })
+  const pill = $('blast-cycle-pill')
+  if (pill) pill.onclick = () => toggleCycles(true)
 }
 
 // Rendered markdown with changes marked. Patch source: the PR's whole diff when this is a PR load
@@ -1619,10 +1837,24 @@ function historyView(file) {
 function symbolsView(file) {
   const wrap = document.createElement('div')
   const symbols = file.cur?.symbols ?? []
-  wrap.innerHTML =
+  const blast = computeBlastRadius(model, file.path, state.blastDepth)
+  const symHtml =
     symbols
       .map((s) => `<div class="list-row symrow" style="--depth:${s.parent ? 1 : 0}" data-line="${s.line}"><span class="symkind">${s.kind}</span><span class="sub">${esc(s.name)}</span><span class="dim">${s.line}${s.end ? `–${s.end}` : ''}</span></div>`)
       .join('') || '<div class="list-row dim">No symbols parsed for this file type.</div>'
+  const downstream = [...blast.distances.entries()].sort((a, b) =>
+    a[1] !== b[1] ? a[1] - b[1] : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
+  )
+  const blastHtml = downstream.length
+    ? `<div class="blast-section-head">BLAST RADIUS (${downstream.length})</div>` +
+      downstream
+        .map(([p, hop]) => {
+          const cls = `h${Math.min(hop, 4)}`
+          return `<div class="list-row blast-dep-row" data-dep-path="${esc(p)}"><span class="blast-hop-badge ${cls}">H${hop}</span><span class="sub">${esc(p)}</span></div>`
+        })
+        .join('')
+    : ''
+  wrap.innerHTML = symHtml + blastHtml
   wrap.querySelectorAll('.symrow').forEach((row) => {
     row.onclick = () => {
       state.tab = 'code'
@@ -1633,6 +1865,12 @@ function symbolsView(file) {
       flashLine = tr
       tr?.classList.add('flash')
       setTimeout(() => tr?.classList.remove('flash'), 1800)
+    }
+  })
+  wrap.querySelectorAll('.blast-dep-row').forEach((row) => {
+    row.onclick = () => {
+      const target = model.byPath.get(row.dataset.depPath)
+      if (target) select(target, { focus: true })
     }
   })
   return wrap
@@ -1673,6 +1911,8 @@ function setShowCoupling(on) {
   renderLegend()
 }
 $('coupling-toggle').onclick = () => setShowCoupling(!state.showCoupling)
+$('cycles-toggle').onclick = () => toggleCycles()
+$('cycles-close').onclick = () => toggleCycles(false)
 
 function toast(msg) {
   const el = $('toast')
@@ -2078,6 +2318,7 @@ window.addEventListener('keydown', (e) => {
   else if (key === '2') setView('graph')
   else if (key === '3') setView('strata')
   else if (key === 'l') setLens(LENSES[(LENSES.findIndex((l) => l.id === state.lens) + 1) % LENSES.length].id)
+  else if (key === 'c') toggleCycles()
   else if (key === 'arrowleft') setCommit(state.k - 1)
   else if (key === 'arrowright') setCommit(state.k + 1)
   else if (key === ' ') {
@@ -2222,7 +2463,7 @@ function frame() {
     })
   })
   if (graphMoved) updateGraphEdges()
-  if (layoutMoved && state.selected) rebuildLinks()
+  if (layoutMoved && (state.selected || state.showCycles)) rebuildLinks()
 
   if (state.selected) {
     const file = state.selected

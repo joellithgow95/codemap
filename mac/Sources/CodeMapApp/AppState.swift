@@ -146,6 +146,11 @@ public final class AppState {
     public var treeFilterQuery: String = ""
     public var showTemporalCoupling: Bool = true
 
+    // MARK: - Blast Radius & Import Cycles
+    public var blastDepth: BlastRadiusDepth = .one
+    public var isBlastActive: Bool = false
+    public var showCycles: Bool = false
+
     // MARK: - Appearance
     public var schemeMode: ColorSchemeMode {
         didSet {
@@ -289,6 +294,20 @@ public final class AppState {
         return Set(step.focus.map(\.path))
     }
 
+    public var importCycles: ImportCyclesResult {
+        model?.cycles ?? .empty
+    }
+
+    public var selectedBlastRadius: BlastRadiusResult? {
+        guard let model, let selectedPath else { return nil }
+        return model.computeBlastRadius(from: selectedPath, maxDepth: blastDepth)
+    }
+
+    public var activeSceneBlastRadius: BlastRadiusResult? {
+        guard isBlastActive || blastDepth != .one else { return nil }
+        return selectedBlastRadius
+    }
+
     public var sceneInput: CitySceneInput? {
         guard let model, let layout else { return nil }
         return CitySceneInput(
@@ -303,6 +322,8 @@ public final class AppState {
             focusPath: focusPath,
             selectedPath: selectedPath,
             spotlightPaths: spotlightPaths,
+            blastRadius: activeSceneBlastRadius,
+            showCycles: showCycles,
             scheme: resolvedScheme,
             cameraPreset: cameraPreset,
             showTemporalCoupling: showTemporalCoupling,
@@ -450,6 +471,9 @@ public final class AppState {
                 } else {
                     self.focusPath = ""
                     self.selectedPath = nil
+                    self.blastDepth = .one
+                    self.isBlastActive = false
+                    self.showCycles = false
                     self.cameraPreset = .iso
                     self.cameraResetTrigger += 1
                     self.changedOnlyTree = builtModel.hasWorkingTreeChanges || builtModel.commitCount > 0
@@ -930,6 +954,9 @@ public final class AppState {
                 self.commitIndex = builtModel.defaultCommitIndex()
                 self.focusPath = ""
                 self.selectedPath = nil
+                self.blastDepth = .one
+                self.isBlastActive = false
+                self.showCycles = false
                 self.cameraPreset = .iso
                 self.cameraResetTrigger += 1
                 self.changedOnlyTree = builtModel.commitCount > 0
@@ -963,6 +990,9 @@ public final class AppState {
         guides = []
         selectedPath = nil
         focusPath = ""
+        blastDepth = .one
+        isBlastActive = false
+        showCycles = false
         activeGuideID = nil
         activeGuideStates = []
         activeStepIndex = 0
@@ -1176,6 +1206,24 @@ public final class AppState {
     public func frameSelection() {
         guard selectedPath != nil else { return }
         frameSelectionTrigger += 1
+    }
+
+    // MARK: - Blast Radius & Cycles
+
+    public func setBlastDepth(_ depth: BlastRadiusDepth) {
+        blastDepth = depth
+        isBlastActive = true
+    }
+
+    public func toggleBlastActive() {
+        isBlastActive.toggle()
+        if !isBlastActive {
+            blastDepth = .one
+        }
+    }
+
+    public func toggleCycles() {
+        showCycles.toggle()
     }
 
     // MARK: - Guides Playback

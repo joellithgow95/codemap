@@ -31,6 +31,7 @@
     <div class="group-label">LENS</div>
     <div id="lens-buttons"></div>
     <div class="group-label">MODE</div>
+    <button id="cycles-toggle" class="chip" title="highlight circular import cycles">CYCLES <span class="mode-right"><span id="cycles-badge" class="badge-count">0</span> <kbd>C</kbd></span></button>
     <button id="fly-toggle" class="chip">FLY <kbd>F</kbd></button>
     <button id="coupling-toggle" class="chip active" title="show temporal coupling (co-change) bridges for the selected file">BRIDGES <kbd>B</kbd></button>
     <button id="guide-open" class="chip" hidden title="walkthroughs of this codebase">GUIDE <kbd>G</kbd></button>
@@ -48,6 +49,14 @@
     </div>
     <div id="tree-crumbs"></div>
     <div id="tree-list"></div>
+  </aside>
+
+  <aside id="hud-cycles" hidden>
+    <div id="cycles-head">
+      <div class="group-label" id="cycles-title">IMPORT CYCLES</div>
+      <button id="cycles-close" class="chip" title="hide import cycles">✕</button>
+    </div>
+    <div id="cycles-list"></div>
   </aside>
 
   <aside id="hud-camera">
@@ -106,6 +115,7 @@
       <button id="panel-close" class="chip">✕</button>
     </div>
     <div id="panel-meta"></div>
+    <div id="panel-blast"></div>
     <details id="panel-coupling">
       <summary id="panel-coupling-summary"></summary>
       <div id="panel-coupling-list"></div>
@@ -215,6 +225,7 @@
             <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>city / graph / strata</td></tr>
             <tr><td><kbd>L</kbd></td><td>cycle lens</td></tr>
             <tr><td><kbd>B</kbd></td><td>toggle coupling bridges</td></tr>
+            <tr><td><kbd>C</kbd></td><td>toggle import cycles</td></tr>
             <tr><td><kbd>Esc</kbd></td><td>close menu / panel, up one folder, then open menu</td></tr>
           </table>
         </div>

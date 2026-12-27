@@ -14,6 +14,8 @@ public struct CitySceneInput: Equatable, Sendable {
     public var focusPath: String
     public var selectedPath: String?
     public var spotlightPaths: Set<String>?
+    public var blastRadius: BlastRadiusResult?
+    public var showCycles: Bool
     public var scheme: ResolvedScheme
     public var cameraPreset: CameraPreset
     public var showTemporalCoupling: Bool
@@ -32,6 +34,8 @@ public struct CitySceneInput: Equatable, Sendable {
         focusPath: String,
         selectedPath: String?,
         spotlightPaths: Set<String>?,
+        blastRadius: BlastRadiusResult? = nil,
+        showCycles: Bool = false,
         scheme: ResolvedScheme,
         cameraPreset: CameraPreset,
         showTemporalCoupling: Bool = true,
@@ -51,6 +55,8 @@ public struct CitySceneInput: Equatable, Sendable {
         self.focusPath = focusPath
         self.selectedPath = selectedPath
         self.spotlightPaths = spotlightPaths
+        self.blastRadius = blastRadius
+        self.showCycles = showCycles
         self.scheme = scheme
         self.cameraPreset = cameraPreset
         self.showTemporalCoupling = showTemporalCoupling

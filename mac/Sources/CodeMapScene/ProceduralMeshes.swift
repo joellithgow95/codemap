@@ -458,20 +458,21 @@ enum ProceduralMeshes {
         return (try? MeshResource.generate(from: [desc])) ?? MeshResource.generateBox(size: 0.1)
     }
 
-    /// Batches multiple quadratic Bézier import arcs into one 3D tube mesh visible from every camera angle.
+    /// Batches multiple quadratic Bézier import arcs (and optional self-loop rings) into one 3D tube mesh.
     static func makeBezierArcsMesh(
         arcs: [(start: SIMD3<Float>, end: SIMD3<Float>)],
+        selfLoops: [SIMD3<Float>] = [],
         radius: Float,
         segments: Int = 26
     ) -> MeshResource? {
-        guard !arcs.isEmpty else { return nil }
+        guard !arcs.isEmpty || !selfLoops.isEmpty else { return nil }
         let segs = max(6, segments)
         let sides = 4
 
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
-        positions.reserveCapacity(arcs.count * (segs + 1) * sides)
-        indices.reserveCapacity(arcs.count * segs * sides * 6)
+        positions.reserveCapacity((arcs.count + selfLoops.count) * (segs + 1) * sides)
+        indices.reserveCapacity((arcs.count + selfLoops.count) * segs * sides * 6)
 
         for (start, end) in arcs {
             let chord = simd_distance(start, end)
@@ -498,6 +499,48 @@ enum ProceduralMeshes {
                 // Slight taper at endpoints for clean drafting look
                 let taper = 0.75 + 0.25 * sin(t * .pi)
                 let r = radius * taper
+
+                positions.append(point + sideA * r)
+                positions.append(point + sideB * r)
+                positions.append(point - sideA * r)
+                positions.append(point - sideB * r)
+            }
+
+            for s in 0..<segs {
+                let ring0 = baseVertex + UInt32(s * sides)
+                let ring1 = baseVertex + UInt32((s + 1) * sides)
+                for k in 0..<sides {
+                    let next = (k + 1) % sides
+                    let a = ring0 + UInt32(k)
+                    let b = ring0 + UInt32(next)
+                    let c = ring1 + UInt32(next)
+                    let d = ring1 + UInt32(k)
+                    indices.append(contentsOf: [a, b, c, a, c, d])
+                }
+            }
+        }
+
+        let loopRadius: Float = 1.45
+        for anchor in selfLoops {
+            let baseVertex = UInt32(positions.count)
+            for s in 0...segs {
+                let theta = (Float(s) / Float(segs)) * (.pi * 2.0)
+                let point = SIMD3<Float>(
+                    anchor.x + sin(theta) * loopRadius,
+                    anchor.y + 0.3 + (1.0 - cos(theta)) * loopRadius * 0.85,
+                    anchor.z + sin(theta) * loopRadius * 0.45
+                )
+                let rawTangent = SIMD3<Float>(
+                    cos(theta) * loopRadius,
+                    sin(theta) * loopRadius * 0.85,
+                    cos(theta) * loopRadius * 0.45
+                )
+                let tangentLen = simd_length(rawTangent)
+                let tangent = tangentLen > 1e-5 ? rawTangent / tangentLen : SIMD3<Float>(1, 0, 0)
+                let refUp: SIMD3<Float> = abs(tangent.y) > 0.92 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+                let sideA = simd_normalize(simd_cross(refUp, tangent))
+                let sideB = simd_normalize(simd_cross(tangent, sideA))
+                let r = radius * 1.1
 
                 positions.append(point + sideA * r)
                 positions.append(point + sideB * r)

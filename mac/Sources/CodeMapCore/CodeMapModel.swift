@@ -97,6 +97,7 @@ public struct CodeMapModel: Sendable, Equatable {
     public let maxChurn: Int
     public let tree: DirectoryNode
     public let folders: Set<String>
+    public let cycles: ImportCyclesResult
 
     private let outgoingByIndex: [[Int]]
     private let incomingByIndex: [[Int]]
@@ -282,12 +283,14 @@ public struct CodeMapModel: Sendable, Equatable {
         )
 
         let (rootTree, folderSet) = Self.buildTree(files: builtFiles)
+        let computedCycles = GraphAnalysis.computeImportCycles(files: builtFiles, byPath: pathLookup)
 
         self.files = builtFiles
         self.byPath = pathLookup
         self.maxChurn = computedMaxChurn
         self.tree = rootTree
         self.folders = folderSet
+        self.cycles = computedCycles
         self.outgoingByIndex = outgoing
         self.incomingByIndex = incoming
         self.couplingByIndex = coupling

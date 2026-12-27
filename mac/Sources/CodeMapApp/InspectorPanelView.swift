@@ -13,6 +13,8 @@ struct InspectorPanelView: View {
             VStack(spacing: 0) {
                 inspectorHeader(model: model, file: file)
                 Divider().overlay(JRLColor.borderSubtle)
+                blastRadiusBar(model: model, file: file)
+                Divider().overlay(JRLColor.borderSubtle)
                 coupledFilesSection(model: model, file: file)
                 Divider().overlay(JRLColor.borderSubtle)
                 tabBar
@@ -125,6 +127,22 @@ struct InspectorPanelView: View {
                     foreground: statusStyle.fg,
                     border: statusStyle.border
                 )
+
+                if model.cycles.files.contains(file.path) {
+                    let cycleColor = ThemePalette.palette(for: state.resolvedScheme).cycleFill.displayColor
+                    Button {
+                        state.showCycles = true
+                    } label: {
+                        JRLBadge(
+                            text: "CYCLE",
+                            fill: cycleColor,
+                            foreground: JRLColor.onAccent,
+                            border: JRLColor.border
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("This file is part of a circular import cycle — click to highlight cycles")
+                }
 
                 Spacer()
             }
@@ -244,6 +262,51 @@ struct InspectorPanelView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Blast Radius Controls
+
+    private func blastRadiusBar(model: CodeMapModel, file: ModelFile) -> some View {
+        let blast = model.computeBlastRadius(from: file.path, maxDepth: state.blastDepth)
+        let isActive = state.activeSceneBlastRadius != nil
+        let filesLabel = blast.fileCount == 1 ? "file" : "files"
+        let districtsLabel = blast.districtCount == 1 ? "district" : "districts"
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                JRLSegmentedChipButton(
+                    title: "Blast",
+                    isActive: isActive,
+                    activeFill: JRLColor.accent
+                ) {
+                    state.toggleBlastActive()
+                }
+                .help("Toggle concentric blast-radius tower shading")
+
+                HStack(spacing: 2) {
+                    ForEach(BlastRadiusDepth.allCases) { depth in
+                        JRLSegmentedChipButton(
+                            title: depth.label,
+                            isActive: state.blastDepth == depth,
+                            activeFill: JRLColor.accent2
+                        ) {
+                            state.setBlastDepth(depth)
+                        }
+                        .help("Blast radius depth: \(depth.label)")
+                    }
+                }
+
+                Spacer()
+
+                Text(verbatim: "Reaches \(blast.fileCount) \(filesLabel) · \(blast.districtCount) \(districtsLabel)")
+                    .font(.system(.caption2, design: .monospaced).weight(.medium))
+                    .foregroundStyle(JRLColor.textMuted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(JRLColor.bg.opacity(0.75))
     }
 
     // MARK: - Tab Bar
@@ -710,6 +773,59 @@ struct InspectorPanelView: View {
                             .foregroundStyle(JRLColor.textMuted)
                     } else {
                         importChipsList(files: incoming, badgeColor: JRLColor.accentText)
+                    }
+                }
+
+                // Transitive blast radius breakdown
+                let blast = model.computeBlastRadius(from: file.path, maxDepth: state.blastDepth)
+                if blast.fileCount > 0 {
+                    let palette = ThemePalette.palette(for: state.resolvedScheme)
+                    let sortedDownstream = blast.distances.sorted { lhs, rhs in
+                        if lhs.value != rhs.value { return lhs.value < rhs.value }
+                        return lhs.key < rhs.key
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeading("BLAST RADIUS (\(blast.fileCount) · DEPTH \(state.blastDepth.label.uppercased()))")
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(sortedDownstream, id: \.key) { depPath, hop in
+                                Button {
+                                    state.selectFile(depPath, frame: true)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(verbatim: "H\(hop)")
+                                            .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                            .foregroundStyle(hop >= 4 ? JRLColor.text : JRLColor.onAccent)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                palette.blastColor(forHop: hop).displayColor,
+                                                in: RoundedRectangle(cornerRadius: 3)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 3)
+                                                    .strokeBorder(JRLColor.border, lineWidth: 0.75)
+                                            )
+                                        Text(verbatim: depPath)
+                                            .font(.system(.caption, design: .monospaced))
+                                            .foregroundStyle(JRLColor.text)
+                                            .lineLimit(1)
+                                            .truncationMode(.head)
+                                        Spacer()
+                                        Image(systemName: "scope")
+                                            .font(.caption2)
+                                            .foregroundStyle(JRLColor.textMuted)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(JRLColor.surface, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                                            .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
             }

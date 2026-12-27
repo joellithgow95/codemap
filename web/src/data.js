@@ -163,15 +163,195 @@ export function buildModel(data) {
   })
   files.sort((a, b) => a.path.localeCompare(b.path))
   files.forEach((f, i) => (f.index = i))
+  const byPath = new Map(files.map((f) => [f.path, f]))
   const couplingByPath = computeTemporalCoupling(files, data.commits, resolve)
-  return {
-    data,
-    files,
-    count,
-    commits: data.commits,
-    byPath: new Map(files.map((f) => [f.path, f])),
-    couplingByPath,
+
+  // Reverse import adjacency: path -> sorted unique list of files that import it.
+  const importedBy = new Map()
+  files.forEach((f) => {
+    const seen = new Set()
+    for (const target of f.cur?.imports ?? []) {
+      if (target === f.path || !byPath.has(target) || seen.has(target)) continue
+      seen.add(target)
+      if (!importedBy.has(target)) importedBy.set(target, [])
+      importedBy.get(target).push(f.path)
+    }
+  })
+  importedBy.forEach((list) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+
+  const model = { data, files, count, commits: data.commits, byPath, couplingByPath, importedBy }
+  model.cycles = computeImportCycles(model)
+  return model
+}
+
+// Bounded BFS over reverse imports (`importedBy`) from `filePath`.
+// Shortest hop distance wins on diamond graphs; `maxDepth` accepts 1, 2, 3, or Infinity.
+export function computeBlastRadius(model, filePath, maxDepth = Infinity) {
+  const limit = maxDepth == null ? Infinity : maxDepth
+  const distances = new Map()
+  const edges = []
+  const districts = new Set()
+  if (!filePath || !model?.byPath?.has(filePath) || limit <= 0) {
+    return { origin: filePath, maxDepth: limit, distances, edges, fileCount: 0, districtCount: 0, districts }
   }
+
+  let importedBy = model.importedBy
+  if (!importedBy) {
+    importedBy = new Map()
+    for (const f of model.files ?? []) {
+      const seen = new Set()
+      for (const target of f.cur?.imports ?? []) {
+        if (target === f.path || !model.byPath.has(target) || seen.has(target)) continue
+        seen.add(target)
+        if (!importedBy.has(target)) importedBy.set(target, [])
+        importedBy.get(target).push(f.path)
+      }
+    }
+  }
+
+  const visited = new Set([filePath])
+  const queue = [[filePath, 0]]
+  let head = 0
+  while (head < queue.length) {
+    const [current, depth] = queue[head++]
+    if (depth >= limit) continue
+    const importers = importedBy.get(current) ?? []
+    for (const importer of importers) {
+      if (visited.has(importer)) continue
+      visited.add(importer)
+      const nextDepth = depth + 1
+      distances.set(importer, nextDepth)
+      edges.push({ from: importer, to: current, depth: nextDepth })
+      const file = model.byPath.get(importer)
+      if (file?.dir) districts.add(file.dir)
+      queue.push([importer, nextDepth])
+    }
+  }
+
+  return {
+    origin: filePath,
+    maxDepth: limit,
+    distances,
+    edges,
+    fileCount: distances.size,
+    districtCount: districts.size,
+    districts,
+  }
+}
+
+// Iterative Tarjan's strongly connected components over directed `files[].imports`.
+// Returns every SCC with > 1 file or an explicit self-loop (`a -> a`), sorted deterministically.
+export function computeImportCycles(model) {
+  const files = model?.files ?? []
+  const byPath = model?.byPath ?? new Map(files.map((f) => [f.path, f]))
+  const n = files.length
+  const indexByPath = new Map()
+  files.forEach((f, i) => indexByPath.set(f.path, i))
+
+  const adj = Array.from({ length: n }, () => [])
+  const hasSelfLoop = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const seen = new Set()
+    for (const target of files[i].cur?.imports ?? []) {
+      if (!byPath.has(target)) continue
+      const targetIdx = indexByPath.get(target)
+      if (targetIdx === undefined) continue
+      if (targetIdx === i) {
+        hasSelfLoop[i] = 1
+        continue
+      }
+      if (!seen.has(targetIdx)) {
+        seen.add(targetIdx)
+        adj[i].push(targetIdx)
+      }
+    }
+    adj[i].sort((a, b) => a - b)
+  }
+
+  let nextIndex = 0
+  const indices = new Int32Array(n).fill(-1)
+  const lowlink = new Int32Array(n)
+  const onStack = new Uint8Array(n)
+  const tarjanStack = []
+  const callStack = []
+  const rawGroups = []
+
+  for (let start = 0; start < n; start++) {
+    if (indices[start] !== -1) continue
+    indices[start] = lowlink[start] = nextIndex++
+    tarjanStack.push(start)
+    onStack[start] = 1
+    callStack.push({ v: start, edgeIdx: 0 })
+
+    while (callStack.length > 0) {
+      const frame = callStack[callStack.length - 1]
+      const v = frame.v
+      const neighbors = adj[v]
+      if (frame.edgeIdx < neighbors.length) {
+        const w = neighbors[frame.edgeIdx++]
+        if (indices[w] === -1) {
+          indices[w] = lowlink[w] = nextIndex++
+          tarjanStack.push(w)
+          onStack[w] = 1
+          callStack.push({ v: w, edgeIdx: 0 })
+        } else if (onStack[w]) {
+          if (indices[w] < lowlink[v]) lowlink[v] = indices[w]
+        }
+      } else {
+        callStack.pop()
+        if (callStack.length > 0) {
+          const parent = callStack[callStack.length - 1].v
+          if (lowlink[v] < lowlink[parent]) lowlink[parent] = lowlink[v]
+        }
+        if (lowlink[v] === indices[v]) {
+          const component = []
+          for (;;) {
+            const w = tarjanStack.pop()
+            onStack[w] = 0
+            component.push(w)
+            if (w === v) break
+          }
+          if (component.length > 1 || (component.length === 1 && hasSelfLoop[component[0]])) {
+            const paths = component.map((idx) => files[idx].path).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            rawGroups.push(paths)
+          }
+        }
+      }
+    }
+  }
+
+  const groups = rawGroups.sort((a, b) =>
+    a.length !== b.length ? b.length - a.length : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
+  )
+  const cyclicFiles = new Set()
+  const fileToGroup = new Map()
+  groups.forEach((group, groupIdx) => {
+    for (const path of group) {
+      cyclicFiles.add(path)
+      fileToGroup.set(path, groupIdx)
+    }
+  })
+
+  // Include only directed edges whose endpoints belong to the same cycle group (plus self-loops).
+  const edges = []
+  for (let i = 0; i < n; i++) {
+    const fromPath = files[i].path
+    const groupIdx = fileToGroup.get(fromPath)
+    if (groupIdx === undefined) continue
+    if (hasSelfLoop[i]) edges.push({ from: fromPath, to: fromPath })
+    for (const targetIdx of adj[i]) {
+      const toPath = files[targetIdx].path
+      if (fileToGroup.get(toPath) === groupIdx) {
+        edges.push({ from: fromPath, to: toPath })
+      }
+    }
+  }
+  edges.sort((a, b) =>
+    a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : a.to > b.to ? 1 : 0,
+  )
+
+  return { files: cyclicFiles, groups, edges, fileToGroup }
+>>>>>>> 7ef01c8 (feat: add transitive blast radius and import cycle detection)
 }
 
 export function existsAt(f, k, count) {

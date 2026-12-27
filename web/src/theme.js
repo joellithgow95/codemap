@@ -47,6 +47,24 @@ export const THEMES = {
     },
     churnStops: ['#e8e8e8', '#7fe0d9', '#ffe66d', '#ff6b6b', '#b42a2a'],
     ageStops: ['#dcdcdc', '#9a9a9a', '#4ecdc4', '#ffe66d', '#ff6b6b'],
+    busFactorStops: ['#e8e8e8', '#7fe0d9', '#ffe66d', '#f28f52', '#c81e1e'],
+    authorColors: [
+      '#4ecdc4',
+      '#5c9ce6',
+      '#ffe66d',
+      '#f28f52',
+      '#9b87f5',
+      '#7bc96f',
+      '#d96bb8',
+      '#e07a5f',
+      '#38b2ac',
+      '#d4c259',
+      '#81b29a',
+      '#6c8ead',
+    ],
+    authorOverflow: '#b8b8b8',
+    authorUnknown: '#dcdcdc',
+    offboardingExposed: '#ff6b6b',
     langColors: {
       python: '#4ecdc4',
       javascript: '#ffe66d',
@@ -108,6 +126,24 @@ export const THEMES = {
     },
     churnStops: ['#242424', '#14706a', '#4ecdc4', '#ffe66d', '#ff6b6b'],
     ageStops: ['#222222', '#555555', '#4ecdc4', '#ffe66d', '#ff6b6b'],
+    busFactorStops: ['#242424', '#14706a', '#ffe66d', '#f28f52', '#ff6b6b'],
+    authorColors: [
+      '#4ecdc4',
+      '#5c9ce6',
+      '#ffe66d',
+      '#f28f52',
+      '#9b87f5',
+      '#7bc96f',
+      '#d96bb8',
+      '#e07a5f',
+      '#38b2ac',
+      '#d4c259',
+      '#81b29a',
+      '#6c8ead',
+    ],
+    authorOverflow: '#5e5e5e',
+    authorUnknown: '#2a2a2a',
+    offboardingExposed: '#ff6b6b',
     langColors: {
       python: '#4ecdc4',
       javascript: '#ffe66d',
@@ -136,6 +172,11 @@ export function resolveScheme() {
 
 export function getTheme() {
   return THEMES[resolveScheme()]
+}
+
+export function authorColor(theme, colorIndex) {
+  if (colorIndex == null || colorIndex < 0) return theme.authorUnknown
+  return colorIndex < theme.authorColors.length ? theme.authorColors[colorIndex] : theme.authorOverflow
 }
 
 export function onSchemeChange(callback) {

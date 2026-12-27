@@ -331,6 +331,8 @@ public enum CodeMapLens: String, Codable, Sendable, CaseIterable, Hashable, Iden
     case language
     case churn
     case age
+    case ownership
+    case busFactor = "busfactor"
 
     public var id: String { rawValue }
 
@@ -340,6 +342,8 @@ public enum CodeMapLens: String, Codable, Sendable, CaseIterable, Hashable, Iden
         case .language: return "LANGUAGE"
         case .churn: return "CHURN"
         case .age: return "AGE"
+        case .ownership: return "OWNERSHIP"
+        case .busFactor: return "BUS FACTOR"
         }
     }
 
@@ -349,6 +353,8 @@ public enum CodeMapLens: String, Codable, Sendable, CaseIterable, Hashable, Iden
         case .language: return "colour by language"
         case .churn: return "lines added + removed so far"
         case .age: return "how recently each file moved"
+        case .ownership: return "primary author & offboarding simulation"
+        case .busFactor: return "single-owner risk weighted by size & churn"
         }
     }
 }

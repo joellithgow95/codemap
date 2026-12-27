@@ -178,14 +178,121 @@ struct TimelineBarView: View {
                 Text(verbatim: "Recent")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(JRLColor.textMuted)
+
+            case .ownership:
+                ownershipLegendContent(model: model, palette: palette)
+
+            case .busFactor:
+                Text(verbatim: "Shared")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(JRLColor.textMuted)
+                gradientBar(stops: palette.busFactorStops)
+                Text(verbatim: "High risk")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(JRLColor.textMuted)
             }
 
-            Spacer()
+            if state.lens != .ownership {
+                Spacer()
 
-            Text(verbatim: legendFooterHint)
-                .font(.caption2)
-                .foregroundStyle(JRLColor.textMuted)
-                .lineLimit(1)
+                Text(verbatim: legendFooterHint)
+                    .font(.caption2)
+                    .foregroundStyle(JRLColor.textMuted)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ownershipLegendContent(model: CodeMapModel, palette: ScenePalette) -> some View {
+        let topAuthors = Array(model.authors.prefix(10))
+        let offboardingActive = !state.mutedAuthors.isEmpty
+        let exposedCount = offboardingActive
+            ? model.exposedFileCount(atCommit: state.commitIndex, mutedAuthors: state.mutedAuthors)
+            : 0
+
+        if offboardingActive {
+            HStack(spacing: 5) {
+                JRLBadge(
+                    text: "\(exposedCount) EXPOSED",
+                    fill: palette.offboardingExposed.displayColor,
+                    foreground: JRLColor.onAccent,
+                    border: JRLColor.border
+                )
+                Button {
+                    state.clearMutedAuthors()
+                } label: {
+                    Text(verbatim: "Clear")
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(JRLColor.text)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                                .strokeBorder(JRLColor.border, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Clear offboarding simulation")
+            }
+        }
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(topAuthors) { author in
+                    let isMuted = state.mutedAuthors.contains(author.name)
+                    let swatch = palette.authorColor(for: author.colorIndex).displayColor
+                    Button {
+                        state.toggleMutedAuthor(author.name)
+                    } label: {
+                        HStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(swatch)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .strokeBorder(JRLColor.border.opacity(0.6), lineWidth: 0.75)
+                                )
+                                .frame(width: 9, height: 9)
+                            Text(verbatim: author.name)
+                                .font(.system(.caption2, design: .monospaced).weight(isMuted ? .semibold : .medium))
+                                .strikethrough(isMuted)
+                                .foregroundStyle(isMuted ? JRLColor.danger : JRLColor.text)
+                                .lineLimit(1)
+                            Text(verbatim: isMuted ? "OFF" : "\(author.fileCount)")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(isMuted ? JRLColor.danger : JRLColor.textMuted)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            isMuted ? JRLColor.danger.opacity(0.14) : JRLColor.bg,
+                            in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                                .strokeBorder(isMuted ? JRLColor.danger : JRLColor.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(isMuted ? "Restore \(author.name)" : "Simulate offboarding \(author.name)")
+                }
+
+                if model.authors.count > topAuthors.count {
+                    legendSwatch(
+                        color: palette.authorOverflow.displayColor,
+                        label: "+\(model.authors.count - topAuthors.count) more"
+                    )
+                }
+
+                if !offboardingActive && !topAuthors.isEmpty {
+                    Text(verbatim: "· Click author to simulate offboarding")
+                        .font(.caption2)
+                        .foregroundStyle(JRLColor.textMuted)
+                        .lineLimit(1)
+                }
+            }
+>>>>>>> 82e8bbe (feat: add ownership, bus factor, and offboarding simulation lenses)
         }
     }
 

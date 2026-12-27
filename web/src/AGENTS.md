@@ -51,7 +51,7 @@ steps:
     focus: [src/api/chat.ts, src/auth.ts#verifyToken]   # path or path#symbol
     folder: src/api        # optional: focus this folder
     view: city             # city | graph | strata
-    lens: change           # change | language | churn | age
+    lens: change           # change | language | churn | age | ownership | busfactor
     camera: iso            # iso | top | front | side
     commit: latest         # latest | first | working | sha prefix
 ```

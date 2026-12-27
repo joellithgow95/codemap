@@ -30,6 +30,7 @@ public struct ModelFile: Sendable, Equatable, Hashable, Identifiable {
     public let locAt: [Int]
     public let maxLoc: Int
     public let totalChurn: Int
+    public let ownership: FileOwnership
 
     public var id: String { path }
 
@@ -46,7 +47,8 @@ public struct ModelFile: Sendable, Equatable, Hashable, Identifiable {
         firstCommit: Int,
         locAt: [Int],
         maxLoc: Int,
-        totalChurn: Int
+        totalChurn: Int,
+        ownership: FileOwnership = .empty
     ) {
         self.index = index
         self.path = path
@@ -61,6 +63,7 @@ public struct ModelFile: Sendable, Equatable, Hashable, Identifiable {
         self.locAt = locAt
         self.maxLoc = maxLoc
         self.totalChurn = totalChurn
+        self.ownership = ownership
     }
 }
 
@@ -95,6 +98,9 @@ public struct CodeMapModel: Sendable, Equatable {
     public let commitCount: Int
     public let byPath: [String: Int]
     public let maxChurn: Int
+    public let maxLocRepo: Int
+    public let authors: [AuthorSummary]
+    public let authorByName: [String: AuthorSummary]
     public let tree: DirectoryNode
     public let folders: Set<String>
     public let cycles: ImportCyclesResult
@@ -170,6 +176,7 @@ public struct CodeMapModel: Sendable, Equatable {
         var builtFiles: [ModelFile] = []
         builtFiles.reserveCapacity(orderedBuilders.count)
         var computedMaxChurn = 1
+        var computedMaxLocRepo = 1
 
         for (index, entry) in orderedBuilders.enumerated() {
             let path = entry.path
@@ -232,6 +239,10 @@ public struct CodeMapModel: Sendable, Equatable {
             }
 
             let maxLoc = max(1, locSeries.max() ?? 1)
+            let repoLocCandidate = cur?.loc ?? maxLoc
+            if repoLocCandidate > computedMaxLocRepo {
+                computedMaxLocRepo = repoLocCandidate
+            }
             builtFiles.append(
                 ModelFile(
                     index: index,
@@ -251,16 +262,45 @@ public struct CodeMapModel: Sendable, Equatable {
             )
         }
 
+        // Second pass attaches per-file ownership & bus-factor risk normalized against repo maxima.
+        let finalizedFiles = builtFiles.map { f in
+            let own = OwnershipCalculator.computeFileOwnership(
+                cur: f.cur,
+                events: f.events,
+                maxLoc: f.maxLoc,
+                commits: document.commits,
+                maxLocRepo: computedMaxLocRepo,
+                maxChurnRepo: computedMaxChurn
+            )
+            return ModelFile(
+                index: f.index,
+                path: f.path,
+                dir: f.dir,
+                name: f.name,
+                lang: f.lang,
+                cur: f.cur,
+                events: f.events,
+                deleted: f.deleted,
+                binary: f.binary,
+                firstCommit: f.firstCommit,
+                locAt: f.locAt,
+                maxLoc: f.maxLoc,
+                totalChurn: f.totalChurn,
+                ownership: own
+            )
+        }
+        let (computedAuthors, computedAuthorByName) = OwnershipCalculator.computeAuthors(files: finalizedFiles)
+
         var pathLookup: [String: Int] = [:]
-        pathLookup.reserveCapacity(builtFiles.count)
-        for file in builtFiles {
+        pathLookup.reserveCapacity(finalizedFiles.count)
+        for file in finalizedFiles {
             pathLookup[file.path] = file.index
         }
 
         // Build outgoing and incoming intra-repo import indices.
-        var outgoing = [[Int]](repeating: [], count: builtFiles.count)
-        var incoming = [[Int]](repeating: [], count: builtFiles.count)
-        for file in builtFiles {
+        var outgoing = [[Int]](repeating: [], count: finalizedFiles.count)
+        var incoming = [[Int]](repeating: [], count: finalizedFiles.count)
+        for file in finalizedFiles {
             guard let imports = file.cur?.imports, !imports.isEmpty else { continue }
             var seen = Set<Int>()
             var targets: [Int] = []
@@ -275,19 +315,22 @@ public struct CodeMapModel: Sendable, Equatable {
         }
 
         let coupling = TemporalCouplingAnalyzer.compute(
-            files: builtFiles,
+            files: finalizedFiles,
             commits: document.commits,
             byPath: pathLookup,
             resolvePath: resolve,
             outgoingByIndex: outgoing
         )
 
-        let (rootTree, folderSet) = Self.buildTree(files: builtFiles)
-        let computedCycles = GraphAnalysis.computeImportCycles(files: builtFiles, byPath: pathLookup)
+        let (rootTree, folderSet) = Self.buildTree(files: finalizedFiles)
+        let computedCycles = GraphAnalysis.computeImportCycles(files: finalizedFiles, byPath: pathLookup)
 
-        self.files = builtFiles
+        self.files = finalizedFiles
         self.byPath = pathLookup
         self.maxChurn = computedMaxChurn
+        self.maxLocRepo = computedMaxLocRepo
+        self.authors = computedAuthors
+        self.authorByName = computedAuthorByName
         self.tree = rootTree
         self.folders = folderSet
         self.cycles = computedCycles
@@ -454,5 +497,49 @@ public struct CodeMapModel: Sendable, Equatable {
             return commitCount
         }
         return max(0, commitCount - 1)
+    }
+
+    // MARK: - Ownership & Offboarding Queries
+
+    public func ownership(forFileIndex index: Int, blameOverride: [Int]? = nil) -> FileOwnership {
+        let f = files[index]
+        guard let blameOverride, !blameOverride.isEmpty else {
+            return f.ownership
+        }
+        return OwnershipCalculator.computeFileOwnership(
+            cur: f.cur,
+            events: f.events,
+            maxLoc: f.maxLoc,
+            commits: commits,
+            maxLocRepo: maxLocRepo,
+            maxChurnRepo: maxChurn,
+            blameOverride: blameOverride
+        )
+    }
+
+    public func authorColorIndex(for name: String?) -> Int? {
+        guard let name else { return nil }
+        return authorByName[name]?.colorIndex
+    }
+
+    public func offboardingImpact(fileIndex: Int, mutedAuthors: Set<String>) -> OffboardingImpact {
+        OwnershipCalculator.offboardingImpact(
+            ownership: files[fileIndex].ownership,
+            mutedAuthors: mutedAuthors
+        )
+    }
+
+    public func exposedFileCount(atCommit k: Int, mutedAuthors: Set<String>) -> Int {
+        guard !mutedAuthors.isEmpty else { return 0 }
+        var count = 0
+        for file in files {
+            let st = stateAt(fileIndex: file.index, commit: k)
+            let exists = existsAt(fileIndex: file.index, commit: k) || st == .deleted
+            guard exists else { continue }
+            if offboardingImpact(fileIndex: file.index, mutedAuthors: mutedAuthors).exposed {
+                count += 1
+            }
+        }
+        return count
     }
 }

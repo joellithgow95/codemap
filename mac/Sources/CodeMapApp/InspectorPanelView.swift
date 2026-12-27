@@ -12,6 +12,7 @@ struct InspectorPanelView: View {
         if let model = state.model, let file = state.selectedFile {
             VStack(spacing: 0) {
                 inspectorHeader(model: model, file: file)
+                ownershipBreakdownStrip(model: model, file: file)
                 Divider().overlay(JRLColor.borderSubtle)
                 blastRadiusBar(model: model, file: file)
                 Divider().overlay(JRLColor.borderSubtle)
@@ -149,6 +150,123 @@ struct InspectorPanelView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    // MARK: - Ownership Breakdown
+
+    @ViewBuilder
+    private func ownershipBreakdownStrip(model: CodeMapModel, file: ModelFile) -> some View {
+        let ownership = model.ownership(
+            forFileIndex: file.index,
+            blameOverride: state.blameLines(for: file.path)
+        )
+        if !ownership.shares.isEmpty {
+            let palette = ThemePalette.palette(for: state.resolvedScheme)
+            let impact = OwnershipCalculator.offboardingImpact(
+                ownership: ownership,
+                mutedAuthors: state.mutedAuthors
+            )
+            let riskPct = Int((ownership.busFactorRisk * 100.0).rounded())
+            let unit = ownership.source == .blame ? "L" : "Δ"
+            let shown = Array(ownership.shares.prefix(4))
+
+            Divider().overlay(JRLColor.borderSubtle)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(verbatim: "OWNERSHIP")
+                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                        .tracking(1.1)
+                        .foregroundStyle(JRLColor.accentText)
+
+                    Spacer()
+
+                    JRLBadge(
+                        text: ownership.source.rawValue.uppercased(),
+                        fill: JRLColor.bg,
+                        foreground: JRLColor.textMuted,
+                        border: JRLColor.borderSubtle
+                    )
+
+                    JRLBadge(
+                        text: "RISK \(riskPct)%",
+                        fill: JRLColor.bg,
+                        foreground: JRLColor.text,
+                        border: JRLColor.borderSubtle
+                    )
+
+                    if !state.mutedAuthors.isEmpty && impact.exposed {
+                        let lostPct = Int((impact.lostShare * 100.0).rounded())
+                        JRLBadge(
+                            text: "EXPOSED · \(lostPct)%",
+                            fill: palette.offboardingExposed.displayColor,
+                            foreground: JRLColor.onAccent,
+                            border: JRLColor.border
+                        )
+                    }
+                }
+
+                // Proportional author share bar
+                GeometryReader { geo in
+                    HStack(spacing: 1) {
+                        ForEach(ownership.shares, id: \.author) { entry in
+                            let color = palette.authorColor(for: model.authorColorIndex(for: entry.author)).displayColor
+                            Rectangle()
+                                .fill(color)
+                                .frame(width: max(2, geo.size.width * CGFloat(entry.share)))
+                        }
+                    }
+                }
+                .frame(height: 7)
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .strokeBorder(JRLColor.border, lineWidth: 1)
+                )
+
+                // Top contributor rows
+                VStack(alignment: .leading, spacing: 2.5) {
+                    ForEach(shown, id: \.author) { entry in
+                        let color = palette.authorColor(for: model.authorColorIndex(for: entry.author)).displayColor
+                        let isMuted = state.mutedAuthors.contains(entry.author)
+                        let pct = Int((entry.share * 100.0).rounded())
+
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(color)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 1.5)
+                                        .strokeBorder(JRLColor.border.opacity(0.6), lineWidth: 0.75)
+                                )
+                                .frame(width: 8, height: 8)
+                            Text(verbatim: entry.author)
+                                .font(.system(.caption2, design: .monospaced))
+                                .strikethrough(isMuted)
+                                .foregroundStyle(isMuted ? JRLColor.danger : JRLColor.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer()
+                            Text(verbatim: "\(pct)%")
+                                .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(JRLColor.text)
+                            Text(verbatim: "\(entry.count)\(unit)")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(JRLColor.textMuted)
+                                .frame(minWidth: 34, alignment: .trailing)
+                        }
+                    }
+
+                    if ownership.shares.count > shown.count {
+                        Text(verbatim: "+\(ownership.shares.count - shown.count) more contributors")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(JRLColor.textMuted)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(JRLColor.bg.opacity(0.5))
+        }
     }
 
     // MARK: - Coupled Files Section
@@ -308,7 +426,6 @@ struct InspectorPanelView: View {
         .padding(.vertical, 7)
         .background(JRLColor.bg.opacity(0.75))
     }
-
     // MARK: - Tab Bar
 
     private var tabBar: some View {

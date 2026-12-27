@@ -16,6 +16,7 @@ public struct CitySceneInput: Equatable, Sendable {
     public var spotlightPaths: Set<String>?
     public var blastRadius: BlastRadiusResult?
     public var showCycles: Bool
+    public var mutedAuthors: Set<String>
     public var scheme: ResolvedScheme
     public var cameraPreset: CameraPreset
     public var showTemporalCoupling: Bool
@@ -36,6 +37,7 @@ public struct CitySceneInput: Equatable, Sendable {
         spotlightPaths: Set<String>?,
         blastRadius: BlastRadiusResult? = nil,
         showCycles: Bool = false,
+        mutedAuthors: Set<String> = [],
         scheme: ResolvedScheme,
         cameraPreset: CameraPreset,
         showTemporalCoupling: Bool = true,
@@ -57,6 +59,7 @@ public struct CitySceneInput: Equatable, Sendable {
         self.spotlightPaths = spotlightPaths
         self.blastRadius = blastRadius
         self.showCycles = showCycles
+        self.mutedAuthors = mutedAuthors
         self.scheme = scheme
         self.cameraPreset = cameraPreset
         self.showTemporalCoupling = showTemporalCoupling

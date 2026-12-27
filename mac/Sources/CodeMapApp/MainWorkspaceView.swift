@@ -452,6 +452,12 @@ struct MainWorkspaceView: View {
         case "3":
             state.setViewMode(.strata)
             return .handled
+        case "5":
+            state.lens = .ownership
+            return .handled
+        case "6":
+            state.lens = .busFactor
+            return .handled
         case "l", "L":
             state.cycleLens()
             return .handled

@@ -7,8 +7,18 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 
-import { buildModel, computeBlastRadius, computeImportCycles, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
-import { getTheme, onSchemeChange } from './theme.js'
+import {
+  buildModel,
+  computeBlastRadius,
+  computeImportCycles,
+  existsAt,
+  layoutCity,
+  layoutGraph,
+  locAt,
+  offboardingImpact,
+  stateAt,
+} from './data.js'
+import { authorColor, getTheme, onSchemeChange } from './theme.js'
 import { feedbackUrl } from './feedback.js'
 import { highlightLines } from './highlight.js'
 import { isMarkdownPath, renderMarkdown } from './markdown.js'
@@ -33,6 +43,8 @@ const LENSES = [
   { id: 'language', label: 'LANGUAGE', hint: 'colour by language' },
   { id: 'churn', label: 'CHURN', hint: 'lines added + removed so far' },
   { id: 'age', label: 'AGE', hint: 'how recently each file moved' },
+  { id: 'ownership', label: 'OWNERSHIP', hint: 'primary author & offboarding simulation' },
+  { id: 'busfactor', label: 'BUS FACTOR', hint: 'single-owner risk weighted by size & churn' },
 ]
 
 let theme = getTheme()
@@ -219,6 +231,8 @@ const state = {
   blastDepth: 1,
   blastOn: false,
   showCycles: false,
+  // Authors toggled as departed during Offboarding Simulation in the Ownership lens.
+  mutedAuthors: new Set(),
 }
 
 const BLAST_DEPTHS = [
@@ -256,6 +270,7 @@ indexTree(city.tree)
 const GHOST_HEIGHT = 0.3
 const GHOST_OPACITY = 0.15
 const SPOT_DIM = 0.28
+const OFFBOARD_DIM = 0.22
 const focusGap = (d) => Math.max(4, Math.min(city.size * 0.15, Math.max(d.w, d.d) * 0.4))
 const inFocus = (path) => !state.focus || path === state.focus || path.startsWith(`${state.focus}/`)
 
@@ -466,6 +481,11 @@ const currentPosition = (file) => {
   return new THREE.Vector3(file.pos.x + file.vis.off.x, h * file.vis.squash, file.pos.z + file.vis.off.z)
 }
 
+function colorForAuthor(name) {
+  const info = name ? model.authorByName.get(name) : null
+  return authorColor(theme, info ? info.colorIndex : -1)
+}
+
 function lensColor(file, k) {
   const st = stateAt(file, k, count)
   if (state.lens === 'change') return new THREE.Color(theme.stateColors[st] ?? theme.cleanFill)
@@ -475,6 +495,13 @@ function lensColor(file, k) {
     const churn = done.reduce((s, e) => s + e.add + e.del, 0)
     return stops(Math.log1p(churn) / Math.log1p(maxChurn), theme.churnStops)
   }
+  if (state.lens === 'ownership') {
+    if (state.mutedAuthors.size > 0 && file.offboardExposed) return new THREE.Color(theme.offboardingExposed)
+    return new THREE.Color(colorForAuthor(file.ownership?.primaryAuthor))
+  }
+  if (state.lens === 'busfactor') {
+    return stops(file.ownership?.busFactorRisk ?? 0, theme.busFactorStops)
+  }
   const last = file.events.filter((e) => e.commit <= Math.min(k, count - 1)).at(-1)
   const age = last ? Math.min(k, count - 1) - last.commit : count
   return stops(1 - Math.min(1, age / Math.max(1, count - 1)), theme.ageStops)
@@ -483,6 +510,7 @@ const maxChurn = Math.max(1, ...files.map((f) => f.events.reduce((s, e) => s + e
 
 function applyState() {
   const k = state.k
+  const offboarding = state.lens === 'ownership' && state.mutedAuthors.size > 0
   computeFocus()
   const blast = activeSceneBlast()
   const hasAnalysisOverlay = state.showCycles || !!blast
@@ -493,6 +521,14 @@ function applyState() {
     const loc = st === 'deleted' ? file.locAt[Math.max(0, k - 1)] : locAt(file, k, count)
     file.st = st
     file.exists = exists
+    if (offboarding) {
+      const impact = offboardingImpact(file, state.mutedAuthors)
+      file.offboardExposed = impact.exposed
+      file.offboardLost = impact.lostShare
+    } else {
+      file.offboardExposed = false
+      file.offboardLost = 0
+    }
     file.vis.target = exists ? towerHeight(Math.max(loc, 1)) : 0
     file.vis.rTarget = exists ? nodeRadius(Math.max(loc, 1)) : 0
     const isCyclic = state.showCycles && cycles.files.has(file.path)
@@ -505,16 +541,18 @@ function applyState() {
     } else {
       file.color = lensColor(file, k)
     }
-    const lit = state.lens !== 'change' || st !== 'clean'
+    const lit = offboarding ? file.offboardExposed : state.lens !== 'change' || st !== 'clean'
     const overlayHit = isCyclic || blastHop > 0 || isBlastOrigin
     file.lit = lit || overlayHit
     // A guide step spotlights some files: those read as lit, everything else fades back.
     const spotted = !!state.spotlight?.has(file)
     const overlayMuted = hasAnalysisOverlay && !overlayHit && file !== state.selected
-    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted) || overlayMuted
+    const offboardDim = offboarding && !file.offboardExposed && !overlayHit
+    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted) || overlayMuted || offboardDim
     const spot = state.spotlight && !spotted ? SPOT_DIM : 1
     const overlayFade = overlayMuted ? OVERLAY_DIM : 1
-    const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot * overlayFade
+    const offboardFade = offboardDim ? OFFBOARD_DIM : 1
+    const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot * overlayFade * offboardFade
     if (isCyclic) {
       file.edgeColor = new THREE.Color(theme.cycleEdge)
     } else {
@@ -1290,9 +1328,24 @@ function fmtTooltip(file) {
   const st = file.st
   const last = file.events.at(-1)
   const lastCommit = last ? commits[last.commit] : null
+  const own = file.ownership
+  let extra = ''
+  if (state.lens === 'ownership' && own?.primaryAuthor) {
+    const pct = Math.round(own.topShare * 100)
+    const exp =
+      state.mutedAuthors.size > 0 && file.offboardExposed
+        ? ` · <span class="del">EXPOSED (${Math.round(file.offboardLost * 100)}% lost)</span>`
+        : ''
+    extra = `<div>owner: <b>${esc(own.primaryAuthor)}</b> (${pct}% · ${own.source})${exp}</div>`
+  } else if (state.lens === 'busfactor' && own) {
+    const risk = Math.round(own.busFactorRisk * 100)
+    const who = own.primaryAuthor ? ` · ${esc(own.primaryAuthor)} ${Math.round(own.topShare * 100)}%` : ''
+    extra = `<div>bus factor risk: <b>${risk}%</b>${who}</div>`
+  }
   return `<div class="p">${esc(file.path)}</div>
     <div>${file.lang} · ${locAt(file, state.k, count)} lines · ${file.events.length} commits</div>
     <div class="${st === 'clean' ? 'dim' : st === 'deleted' ? 'del' : st === 'modified' ? 'mod' : 'add'}">${st.toUpperCase()}</div>
+    ${extra}
     ${lastCommit ? `<div class="dim">last: ${lastCommit.short} ${esc(lastCommit.subject)}</div>` : ''}`
 }
 
@@ -1548,6 +1601,59 @@ $('tree-filter').onclick = () => {
 }
 
 function renderLegend() {
+  const el = $('hud-legend')
+  const extra =
+    state.view === 'strata'
+      ? '<div class="dim">slab height = lines changed; slab hue = commit</div>'
+      : state.view === 'graph'
+        ? '<div class="dim">node size = lines · edge brightens toward the imported file</div>'
+        : '<div class="dim">height = lines · footprint = share of its folder</div>'
+
+  if (state.lens === 'ownership') {
+    const topAuthors = model.authors.slice(0, 10)
+    const activeMuted = state.mutedAuthors.size > 0
+    const exposedCount = activeMuted ? files.filter((f) => f.exists && f.offboardExposed).length : 0
+    const totalExisting = files.filter((f) => f.exists).length
+    const banner = activeMuted
+      ? `<div class="legend-offboard"><i style="color:${theme.offboardingExposed}"></i><span class="offboard-msg"><b>${exposedCount}</b> / ${totalExisting} exposed</span><button type="button" id="offboard-clear" class="chip">CLEAR</button></div>`
+      : `<div class="legend-hint">click author to simulate offboarding</div>`
+    const rows = topAuthors
+      .map((a) => {
+        const color = authorColor(theme, a.colorIndex)
+        const muted = state.mutedAuthors.has(a.name)
+        return `<button type="button" class="legend-author${muted ? ' muted' : ''}" data-author="${esc(a.name)}" title="${muted ? 'restore ' : 'offboard '}${esc(a.name)}"><i style="color:${color}"></i><span class="nm">${esc(a.name)}</span><span class="cnt">${muted ? 'OFF' : `${a.fileCount}f`}</span></button>`
+      })
+      .join('')
+    const overflow =
+      model.authors.length > topAuthors.length
+        ? `<div><i style="color:${theme.authorOverflow}"></i>+${model.authors.length - topAuthors.length} other authors</div>`
+        : ''
+    el.innerHTML =
+      banner +
+      (rows || '<div class="dim">no contributor history</div>') +
+      overflow +
+      extra
+    el.querySelectorAll('.legend-author').forEach((btn) => {
+      btn.onclick = () => {
+        const name = btn.dataset.author
+        if (!name) return
+        if (state.mutedAuthors.has(name)) state.mutedAuthors.delete(name)
+        else state.mutedAuthors.add(name)
+        applyState()
+        if (state.selected) renderPanel()
+      }
+    })
+    const clearBtn = $('offboard-clear')
+    if (clearBtn) {
+      clearBtn.onclick = () => {
+        state.mutedAuthors.clear()
+        applyState()
+        if (state.selected) renderPanel()
+      }
+    }
+    return
+  }
+
   const items =
     state.lens === 'change'
       ? [
@@ -1567,11 +1673,18 @@ function renderLegend() {
               ['active', theme.churnStops[2]],
               ['hot', theme.churnStops[4]],
             ]
-          : [
-              ['stale', theme.ageStops[0]],
-              ['recent', theme.ageStops[2]],
-              ['just moved', theme.ageStops[4]],
-            ]
+          : state.lens === 'busfactor'
+            ? [
+                ['shared / low', theme.busFactorStops[0]],
+                ['moderate', theme.busFactorStops[2]],
+                ['elevated', theme.busFactorStops[3]],
+                ['high solo risk', theme.busFactorStops[4]],
+              ]
+            : [
+                ['stale', theme.ageStops[0]],
+                ['recent', theme.ageStops[2]],
+                ['just moved', theme.ageStops[4]],
+              ]
   const overlayItems = []
   if (state.showCycles) {
     overlayItems.push(['import cycle', theme.cycleFill])
@@ -1585,17 +1698,11 @@ function renderLegend() {
     )
   }
   const allItems = [...overlayItems, ...items]
-  const extra =
-    state.view === 'strata'
-      ? '<div class="dim">slab height = lines changed; slab hue = commit</div>'
-      : state.view === 'graph'
-        ? '<div class="dim">node size = lines · edge brightens toward the imported file</div>'
-        : '<div class="dim">height = lines · footprint = share of its folder</div>'
   const couplingKey =
     state.showCoupling && state.selected?.coupled?.some((c) => c.file.exists)
       ? `<div class="legend-arc"><i class="dashed" style="color:${theme.arcCoupling}"></i>co-change bridge</div>`
       : ''
-  $('hud-legend').innerHTML =
+  el.innerHTML =
     allItems.map(([label, color]) => `<div><i style="color:${color}"></i>${esc(label)}</div>`).join('') + couplingKey + extra
 }
 
@@ -1608,6 +1715,7 @@ function renderPanel() {
   const del = file.events.reduce((s, e) => s + e.del, 0)
   const authors = file.cur?.authors.join(', ') || '—'
   $('panel-meta').innerHTML = `<span><b>${file.lang}</b></span><span><b>${file.cur?.loc ?? 0}</b> lines</span><span><b>${file.events.length}</b> commits</span><span><span class="add">+${add}</span> <span class="del">−${del}</span></span><span>${esc(authors)}</span>${file.cur && file.cur.status !== 'clean' ? `<span class="mod">${file.cur.status.toUpperCase()}</span>` : ''}${file.deleted ? '<span class="del">DELETED</span>' : ''}`
+  renderPanelOwnership(file)
   renderBlastBar(file)
   renderCoupledSection(file)
   document.querySelectorAll('#panel-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab))
@@ -1685,6 +1793,46 @@ function renderBlastBar(file) {
   })
   const pill = $('blast-cycle-pill')
   if (pill) pill.onclick = () => toggleCycles(true)
+}
+
+function renderPanelOwnership(file) {
+  const el = $('panel-ownership')
+  const own = file.ownership
+  if (!own || !own.shares.length) {
+    el.hidden = true
+    el.innerHTML = ''
+    return
+  }
+  el.hidden = false
+  const impact = state.mutedAuthors.size > 0 ? offboardingImpact(file, state.mutedAuthors) : null
+  const riskPct = Math.round(own.busFactorRisk * 100)
+  const riskBadge = `<span class="own-badge">RISK ${riskPct}%</span>`
+  const srcBadge = `<span class="own-badge dim">${own.source.toUpperCase()}</span>`
+  const expBadge =
+    impact && impact.exposed
+      ? `<span class="own-badge exposed">EXPOSED · ${Math.round(impact.lostShare * 100)}% LOST</span>`
+      : ''
+  const barSegs = own.shares
+    .map((s) => {
+      const color = colorForAuthor(s.author)
+      const pct = (s.share * 100).toFixed(1)
+      return `<span class="own-seg" style="width:${pct}%;background:${color}" title="${esc(s.author)}: ${Math.round(s.share * 100)}%"></span>`
+    })
+    .join('')
+  const unit = own.source === 'blame' ? 'L' : 'Δ'
+  const shown = own.shares.slice(0, 5)
+  const rows = shown
+    .map((s) => {
+      const color = colorForAuthor(s.author)
+      const muted = state.mutedAuthors.has(s.author)
+      return `<div class="own-row${muted ? ' muted' : ''}"><i style="color:${color}"></i><span class="nm">${esc(s.author)}</span><span class="pct">${Math.round(s.share * 100)}%</span><span class="cnt dim">${s.count}${unit}</span></div>`
+    })
+    .join('')
+  const rest =
+    own.shares.length > shown.length
+      ? `<div class="own-row dim">+${own.shares.length - shown.length} more contributors</div>`
+      : ''
+  el.innerHTML = `<div class="own-head"><span class="own-title">OWNERSHIP</span>${srcBadge}${riskBadge}${expBadge}</div><div class="own-bar">${barSegs}</div><div class="own-list">${rows}${rest}</div>`
 }
 
 // Rendered markdown with changes marked. Patch source: the PR's whole diff when this is a PR load
@@ -2548,6 +2696,7 @@ function applyTheme(nextTheme) {
   activeEdgeColor.set(theme.activeEdge)
   beam.material.color.set(theme.beam)
   applyState()
+  if (state.selected) renderPanelOwnership(state.selected)
 }
 onSchemeChange(applyTheme)
 

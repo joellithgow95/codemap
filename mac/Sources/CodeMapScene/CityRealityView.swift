@@ -472,6 +472,14 @@ private struct HoverTooltipOverlay: View {
                 }
             }
 
+            if let ownershipLine = info.ownershipLine {
+                Text(verbatim: ownershipLine)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ownershipLine.contains("EXPOSED") ? palette.offboardingExposed.swiftUIColor : fg)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
             Text(
                 verbatim: viewMode == .graph
                     ? "Click to inspect · Double-click to frame node"

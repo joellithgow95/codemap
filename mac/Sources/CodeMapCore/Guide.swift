@@ -360,7 +360,7 @@ public enum GuideParser: Sendable {
                             if case .scalar(let v) = rawLens, let parsedLens = CodeMapLens(rawValue: v) {
                                 lens = parsedLens
                             } else {
-                                errors.append("\(where_).lens: must be one of change, language, churn, age")
+                                errors.append("\(where_).lens: must be one of change, language, churn, age, ownership, busfactor")
                             }
                         }
 

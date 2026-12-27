@@ -165,6 +165,7 @@ export function buildModel(data) {
   files.forEach((f, i) => (f.index = i))
   const byPath = new Map(files.map((f) => [f.path, f]))
   const couplingByPath = computeTemporalCoupling(files, data.commits, resolve)
+  const { authors, authorByName } = computeOwnership(files, data.commits)
 
   // Reverse import adjacency: path -> sorted unique list of files that import it.
   const importedBy = new Map()
@@ -179,7 +180,17 @@ export function buildModel(data) {
   })
   importedBy.forEach((list) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
 
-  const model = { data, files, count, commits: data.commits, byPath, couplingByPath, importedBy }
+  const model = {
+    data,
+    files,
+    count,
+    commits: data.commits,
+    byPath,
+    couplingByPath,
+    importedBy,
+    authors,
+    authorByName,
+  }
   model.cycles = computeImportCycles(model)
   return model
 }
@@ -351,7 +362,127 @@ export function computeImportCycles(model) {
   )
 
   return { files: cyclicFiles, groups, edges, fileToGroup }
->>>>>>> 7ef01c8 (feat: add transitive blast radius and import cycle detection)
+}
+
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+function concentrationScore(topShare, authorCount) {
+  if (!authorCount || topShare <= 0) return 0
+  if (topShare < 0.5) return (topShare / 0.5) * 0.15
+  if (topShare < 0.75) return 0.15 + ((topShare - 0.5) / 0.25) * 0.4
+  return 0.55 + ((Math.min(1, topShare) - 0.75) / 0.25) * 0.45
+}
+
+export function computeFileOwnership(file, commits, { maxLocRepo = 1, maxChurnRepo = 1 } = {}) {
+  const weights = new Map()
+  let source = 'commits'
+  const blame = file.cur?.blame
+  if (Array.isArray(blame) && blame.length) {
+    let blamedTotal = 0
+    for (let i = 0; i < blame.length; i++) {
+      const idx = blame[i]
+      if (Number.isInteger(idx) && idx >= 0 && idx < commits.length) {
+        const author = String(commits[idx]?.author ?? '').trim()
+        if (author) {
+          weights.set(author, (weights.get(author) ?? 0) + 1)
+          blamedTotal++
+        }
+      }
+    }
+    if (blamedTotal > 0) source = 'blame'
+  }
+
+  if (weights.size === 0) {
+    for (const ev of file.events) {
+      if (ev.commit >= 0 && ev.commit < commits.length) {
+        const author = String(commits[ev.commit]?.author ?? '').trim()
+        if (author) {
+          const w = Math.max(1, (ev.add ?? 0) + (ev.del ?? 0))
+          weights.set(author, (weights.get(author) ?? 0) + w)
+        }
+      }
+    }
+    if (weights.size === 0 && Array.isArray(file.cur?.authors)) {
+      for (const raw of file.cur.authors) {
+        const author = String(raw ?? '').trim()
+        if (author && !weights.has(author)) weights.set(author, 1)
+      }
+    }
+    source = 'commits'
+  }
+
+  let total = 0
+  for (const w of weights.values()) total += w
+  const shares = [...weights.entries()]
+    .sort((a, b) => b[1] - a[1] || compareText(a[0], b[0]))
+    .map(([author, count]) => ({ author, count, share: total > 0 ? count / total : 0 }))
+
+  const primaryAuthor = shares[0]?.author ?? null
+  const topShare = shares[0]?.share ?? 0
+  const authorCount = shares.length
+
+  const loc = Math.max(0, file.cur ? file.cur.loc : file.maxLoc)
+  const churn = file.events.reduce((s, e) => s + (e.add ?? 0) + (e.del ?? 0), 0)
+  const conc = concentrationScore(topShare, authorCount)
+  const sizeNorm = Math.log1p(loc) / Math.log1p(Math.max(maxLocRepo, 250))
+  const churnNorm = Math.log1p(churn) / Math.log1p(Math.max(maxChurnRepo, 100))
+  const rawImpact = 0.55 * sizeNorm + 0.45 * churnNorm
+  const mass = Math.min(1, Math.pow(Math.max(0, loc + churn * 0.5) / 60, 0.7))
+  const impact = rawImpact * (0.35 + 0.65 * mass)
+  const busFactorRisk = Math.min(1, Math.max(0, conc * impact))
+
+  return {
+    primaryAuthor,
+    topShare,
+    authorCount,
+    shares,
+    source,
+    busFactorRisk,
+  }
+}
+
+export function computeOwnership(files, commits) {
+  let maxLocRepo = 1
+  let maxChurnRepo = 1
+  for (const f of files) {
+    const loc = f.cur ? f.cur.loc : f.maxLoc
+    if (loc > maxLocRepo) maxLocRepo = loc
+    const churn = f.events.reduce((s, e) => s + (e.add ?? 0) + (e.del ?? 0), 0)
+    if (churn > maxChurnRepo) maxChurnRepo = churn
+  }
+
+  const stats = new Map()
+  const ensureAuthor = (name) => {
+    if (!stats.has(name)) stats.set(name, { name, fileCount: 0, totalWeight: 0, colorIndex: 0 })
+    return stats.get(name)
+  }
+
+  for (const f of files) {
+    f.ownership = computeFileOwnership(f, commits, { maxLocRepo, maxChurnRepo })
+    if (!f.cur) continue
+    if (f.ownership.primaryAuthor) ensureAuthor(f.ownership.primaryAuthor).fileCount++
+    for (const s of f.ownership.shares) ensureAuthor(s.author).totalWeight += s.count
+  }
+
+  const authors = [...stats.values()].sort(
+    (a, b) => b.fileCount - a.fileCount || b.totalWeight - a.totalWeight || compareText(a.name, b.name),
+  )
+  authors.forEach((a, i) => (a.colorIndex = i))
+  return { authors, authorByName: new Map(authors.map((a) => [a.name, a])) }
+}
+
+export function offboardingImpact(file, mutedAuthors) {
+  if (!mutedAuthors || !mutedAuthors.size || !file?.ownership?.shares?.length) {
+    return { lostShare: 0, exposed: false }
+  }
+  let lostShare = 0
+  for (const s of file.ownership.shares) {
+    if (mutedAuthors.has(s.author)) lostShare += s.share
+  }
+  lostShare = Math.min(1, Math.max(0, lostShare))
+  const primaryMuted = file.ownership.primaryAuthor !== null && mutedAuthors.has(file.ownership.primaryAuthor)
+  return { lostShare, exposed: lostShare >= 0.5 || primaryMuted }
+>>>>>>> 82e8bbe (feat: add ownership, bus factor, and offboarding simulation lenses)
 }
 
 export function existsAt(f, k, count) {

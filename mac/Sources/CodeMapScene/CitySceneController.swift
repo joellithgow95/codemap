@@ -26,6 +26,7 @@ struct HoveredTowerInfo: Equatable {
     let loc: Int
     let state: FileState
     let commitCount: Int
+    let ownershipLine: String?
     let screenPoint: CGPoint
 }
 
@@ -39,6 +40,7 @@ final class CitySceneController {
     private static let ghostOpacity: Float = 0.18
     private static let spotlightDimOpacity: Float = 0.28
     private static let overlayDimOpacity: Float = 0.32
+    private static let offboardingDimOpacity: Float = 0.22
     private static let maxBlastArcs = 240
     private static let maxCycleArcs = 300
 
@@ -382,6 +384,36 @@ final class CitySceneController {
         let k = max(0, min(input.commitIndex, input.model.commitCount))
         let state = input.model.stateAt(fileIndex: hitIndex, commit: k)
         let loc = input.model.locAt(fileIndex: hitIndex, commit: k)
+        let ownershipLine: String?
+        switch input.lens {
+        case .ownership:
+            if let primary = file.ownership.primaryAuthor {
+                let pct = Int((file.ownership.topShare * 100.0).rounded())
+                if !input.mutedAuthors.isEmpty {
+                    let impact = input.model.offboardingImpact(fileIndex: hitIndex, mutedAuthors: input.mutedAuthors)
+                    if impact.exposed {
+                        let lostPct = Int((impact.lostShare * 100.0).rounded())
+                        ownershipLine = "\(primary) (\(pct)%) · EXPOSED (\(lostPct)% lost)"
+                    } else {
+                        ownershipLine = "\(primary) (\(pct)% · \(file.ownership.source.rawValue))"
+                    }
+                } else {
+                    ownershipLine = "\(primary) (\(pct)% · \(file.ownership.source.rawValue))"
+                }
+            } else {
+                ownershipLine = nil
+            }
+        case .busFactor:
+            let riskPct = Int((file.ownership.busFactorRisk * 100.0).rounded())
+            if let primary = file.ownership.primaryAuthor {
+                let pct = Int((file.ownership.topShare * 100.0).rounded())
+                ownershipLine = "Risk \(riskPct)% · \(primary) (\(pct)%)"
+            } else {
+                ownershipLine = "Risk \(riskPct)%"
+            }
+        default:
+            ownershipLine = nil
+        }
         hoveredInfo = HoveredTowerInfo(
             fileIndex: hitIndex,
             path: file.path,
@@ -389,6 +421,7 @@ final class CitySceneController {
             loc: loc,
             state: state,
             commitCount: file.events.count,
+            ownershipLine: ownershipLine,
             screenPoint: screenPoint
         )
     }
@@ -553,6 +586,7 @@ final class CitySceneController {
             || previous?.model != input.model
             || previous?.blastRadius != input.blastRadius
             || previous?.showCycles != input.showCycles
+            || previous?.mutedAuthors != input.mutedAuthors
         let couplingToggleChanged = previous?.showTemporalCoupling != input.showTemporalCoupling
 
         let presetChanged = previous != nil && previous?.cameraPreset != input.cameraPreset
@@ -858,6 +892,7 @@ final class CitySceneController {
         let showCycles = input.showCycles
         let cyclicFiles = model.cycles.files
         let hasAnalysisOverlay = showCycles || (blast != nil)
+        let offboardingActive = input.lens == .ownership && !input.mutedAuthors.isEmpty
 
         for slotIdx in towerSlots.indices {
             let fileIndex = towerSlots[slotIdx].fileIndex
@@ -911,6 +946,9 @@ final class CitySceneController {
             let blastHop = blast?.distances[file.path]
             let isBlastOrigin = (blast != nil) && isSelected
             let isOverlayHit = isCyclic || (blastHop != nil) || isBlastOrigin
+            let offboardingImpact = offboardingActive
+                ? model.offboardingImpact(fileIndex: fileIndex, mutedAuthors: input.mutedAuthors)
+                : .none
 
             let fillColor: CodeMapCore.RGBColor
             if isCyclic {
@@ -923,18 +961,26 @@ final class CitySceneController {
                     fileIndex: fileIndex,
                     commit: k,
                     lens: input.lens,
-                    scheme: input.scheme
+                    scheme: input.scheme,
+                    mutedAuthors: input.mutedAuthors
                 )
             }
 
-            let isLit = (input.lens != .change) || (state != .clean) || isSelected || isSpotlit || isOverlayHit
+            let offboardDim = offboardingActive && !offboardingImpact.exposed && !isSelected && !isOverlayHit
+            let isLit: Bool
+            if offboardingActive {
+                isLit = offboardingImpact.exposed || isSelected || isSpotlit || isOverlayHit
+            } else {
+                isLit = (input.lens != .change) || (state != .clean) || isSelected || isSpotlit || isOverlayHit
+            }
             let isOverlayMuted = hasAnalysisOverlay && !isOverlayHit && !isSelected
-            let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected) || isOverlayMuted
+            let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected) || isOverlayMuted || offboardDim
 
             let focusOpacity: Float = focusXform.ghost ? Self.ghostOpacity : 1.0
             let spotOpacity: Float = (hasSpotlight && !isSpotlit && !isSelected) ? Self.spotlightDimOpacity : 1.0
             let overlayOpacity: Float = isOverlayMuted ? Self.overlayDimOpacity : 1.0
-            let combinedGhost = focusOpacity * spotOpacity * overlayOpacity
+            let offboardOpacity: Float = offboardDim ? Self.offboardingDimOpacity : 1.0
+            let combinedGhost = focusOpacity * spotOpacity * overlayOpacity * offboardOpacity
             let fillOpacity: Float = isDimmed ? (0.96 * combinedGhost) : 1.0
 
             towerSlots[slotIdx].fillEntity.model?.materials = [

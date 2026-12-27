@@ -96,6 +96,11 @@ public struct ScenePalette: Sendable, Equatable {
     public let stateColors: [FileState: RGBColor]
     public let churnStops: [RGBColor]
     public let ageStops: [RGBColor]
+    public let busFactorStops: [RGBColor]
+    public let authorColors: [RGBColor]
+    public let authorOverflow: RGBColor
+    public let authorUnknown: RGBColor
+    public let offboardingExposed: RGBColor
     public let langColors: [String: RGBColor]
 
     public func stateColor(for state: FileState) -> RGBColor {
@@ -116,6 +121,11 @@ public struct ScenePalette: Sendable, Equatable {
         guard !blastArcStops.isEmpty else { return arcIn }
         let idx = max(0, min(hop - 1, blastArcStops.count - 1))
         return blastArcStops[idx]
+    }
+
+    public func authorColor(for colorIndex: Int?) -> RGBColor {
+        guard let idx = colorIndex, idx >= 0 else { return authorUnknown }
+        return idx < authorColors.count ? authorColors[idx] : authorOverflow
     }
 }
 
@@ -190,6 +200,30 @@ public enum ThemePalette: Sendable {
             RGBColor(hex: 0xFFE66D),
             RGBColor(hex: 0xFF6B6B),
         ],
+        busFactorStops: [
+            RGBColor(hex: 0xE8E8E8),
+            RGBColor(hex: 0x7FE0D9),
+            RGBColor(hex: 0xFFE66D),
+            RGBColor(hex: 0xF28F52),
+            RGBColor(hex: 0xC81E1E),
+        ],
+        authorColors: [
+            RGBColor(hex: 0x4ECDC4),
+            RGBColor(hex: 0x5C9CE6),
+            RGBColor(hex: 0xFFE66D),
+            RGBColor(hex: 0xF28F52),
+            RGBColor(hex: 0x9B87F5),
+            RGBColor(hex: 0x7BC96F),
+            RGBColor(hex: 0xD96BB8),
+            RGBColor(hex: 0xE07A5F),
+            RGBColor(hex: 0x38B2AC),
+            RGBColor(hex: 0xD4C259),
+            RGBColor(hex: 0x81B29A),
+            RGBColor(hex: 0x6C8EAD),
+        ],
+        authorOverflow: RGBColor(hex: 0xB8B8B8),
+        authorUnknown: RGBColor(hex: 0xDCDCDC),
+        offboardingExposed: RGBColor(hex: 0xFF6B6B),
         langColors: [
             "python": RGBColor(hex: 0x4ECDC4),
             "javascript": RGBColor(hex: 0xFFE66D),
@@ -273,6 +307,30 @@ public enum ThemePalette: Sendable {
             RGBColor(hex: 0xFFE66D),
             RGBColor(hex: 0xFF6B6B),
         ],
+        busFactorStops: [
+            RGBColor(hex: 0x242424),
+            RGBColor(hex: 0x14706A),
+            RGBColor(hex: 0xFFE66D),
+            RGBColor(hex: 0xF28F52),
+            RGBColor(hex: 0xFF6B6B),
+        ],
+        authorColors: [
+            RGBColor(hex: 0x4ECDC4),
+            RGBColor(hex: 0x5C9CE6),
+            RGBColor(hex: 0xFFE66D),
+            RGBColor(hex: 0xF28F52),
+            RGBColor(hex: 0x9B87F5),
+            RGBColor(hex: 0x7BC96F),
+            RGBColor(hex: 0xD96BB8),
+            RGBColor(hex: 0xE07A5F),
+            RGBColor(hex: 0x38B2AC),
+            RGBColor(hex: 0xD4C259),
+            RGBColor(hex: 0x81B29A),
+            RGBColor(hex: 0x6C8EAD),
+        ],
+        authorOverflow: RGBColor(hex: 0x5E5E5E),
+        authorUnknown: RGBColor(hex: 0x2A2A2A),
+        offboardingExposed: RGBColor(hex: 0xFF6B6B),
         langColors: [
             "python": RGBColor(hex: 0x4ECDC4),
             "javascript": RGBColor(hex: 0xFFE66D),
@@ -317,7 +375,8 @@ public enum ThemePalette: Sendable {
         fileIndex: Int,
         commit k: Int,
         lens: CodeMapLens,
-        scheme: ResolvedScheme
+        scheme: ResolvedScheme,
+        mutedAuthors: Set<String> = []
     ) -> RGBColor {
         let palette = palette(for: scheme)
         let file = model.files[fileIndex]
@@ -335,6 +394,18 @@ public enum ThemePalette: Sendable {
         case .age:
             let t = model.ageNormalized(fileIndex: fileIndex, commit: k)
             return RGBColor.sampleStops(t: t, stops: palette.ageStops)
+        case .ownership:
+            if !mutedAuthors.isEmpty,
+               model.offboardingImpact(fileIndex: fileIndex, mutedAuthors: mutedAuthors).exposed
+            {
+                return palette.offboardingExposed
+            }
+            return palette.authorColor(for: model.authorColorIndex(for: file.ownership.primaryAuthor))
+        case .busFactor:
+            return RGBColor.sampleStops(
+                t: Float(file.ownership.busFactorRisk),
+                stops: palette.busFactorStops
+            )
         }
     }
 }

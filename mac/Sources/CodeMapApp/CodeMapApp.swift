@@ -200,6 +200,12 @@ private struct CodeMapCommands: Commands {
                 Button("Age Lens") { state.lens = .age }
                     .keyboardShortcut("4", modifiers: [.command, .option])
                     .disabled(state.model == nil)
+                Button("Ownership Lens") { state.lens = .ownership }
+                    .keyboardShortcut("5", modifiers: .command)
+                    .disabled(state.model == nil)
+                Button("Bus Factor Lens") { state.lens = .busFactor }
+                    .keyboardShortcut("6", modifiers: .command)
+                    .disabled(state.model == nil)
                 Button("Cycle Lens") { state.cycleLens() }
                     .keyboardShortcut("l", modifiers: .command)
                     .disabled(state.model == nil)

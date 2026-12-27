@@ -135,6 +135,7 @@ public final class AppState {
     // MARK: - View, Navigation & Inspector
     public var viewMode: CodeMapViewMode = .city
     public var lens: CodeMapLens = .change
+    public var mutedAuthors: Set<String> = []
     public var focusPath: String = ""
     public var selectedPath: String?
     public var selectedLineTarget: Int?
@@ -324,6 +325,7 @@ public final class AppState {
             spotlightPaths: spotlightPaths,
             blastRadius: activeSceneBlastRadius,
             showCycles: showCycles,
+            mutedAuthors: mutedAuthors,
             scheme: resolvedScheme,
             cameraPreset: cameraPreset,
             showTemporalCoupling: showTemporalCoupling,
@@ -468,12 +470,14 @@ public final class AppState {
                     } else {
                         self.selectedPath = nil
                     }
+                    self.mutedAuthors = self.mutedAuthors.filter { builtModel.authorByName[$0] != nil }
                 } else {
                     self.focusPath = ""
                     self.selectedPath = nil
                     self.blastDepth = .one
                     self.isBlastActive = false
                     self.showCycles = false
+                    self.mutedAuthors = []
                     self.cameraPreset = .iso
                     self.cameraResetTrigger += 1
                     self.changedOnlyTree = builtModel.hasWorkingTreeChanges || builtModel.commitCount > 0
@@ -957,6 +961,7 @@ public final class AppState {
                 self.blastDepth = .one
                 self.isBlastActive = false
                 self.showCycles = false
+                self.mutedAuthors = []
                 self.cameraPreset = .iso
                 self.cameraResetTrigger += 1
                 self.changedOnlyTree = builtModel.commitCount > 0
@@ -993,6 +998,7 @@ public final class AppState {
         blastDepth = .one
         isBlastActive = false
         showCycles = false
+        mutedAuthors = []
         activeGuideID = nil
         activeGuideStates = []
         activeStepIndex = 0
@@ -1192,6 +1198,18 @@ public final class AppState {
         let all = CodeMapLens.allCases
         guard let idx = all.firstIndex(of: lens) else { return }
         lens = all[(idx + 1) % all.count]
+    }
+
+    public func toggleMutedAuthor(_ author: String) {
+        if mutedAuthors.contains(author) {
+            mutedAuthors.remove(author)
+        } else {
+            mutedAuthors.insert(author)
+        }
+    }
+
+    public func clearMutedAuthors() {
+        mutedAuthors.removeAll()
     }
 
     public func setCameraPreset(_ preset: CameraPreset) {

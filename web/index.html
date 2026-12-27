@@ -32,6 +32,7 @@
     <div id="lens-buttons"></div>
     <div class="group-label">MODE</div>
     <button id="fly-toggle" class="chip">FLY <kbd>F</kbd></button>
+    <button id="coupling-toggle" class="chip active" title="show temporal coupling (co-change) bridges for the selected file">BRIDGES <kbd>B</kbd></button>
     <button id="guide-open" class="chip" hidden title="walkthroughs of this codebase">GUIDE <kbd>G</kbd></button>
     <button id="menu-open" class="chip">MENU <kbd>Esc</kbd></button>
     <button id="keys-open" class="chip">KEYS <kbd>?</kbd></button>
@@ -105,6 +106,10 @@
       <button id="panel-close" class="chip">✕</button>
     </div>
     <div id="panel-meta"></div>
+    <details id="panel-coupling">
+      <summary id="panel-coupling-summary"></summary>
+      <div id="panel-coupling-list"></div>
+    </details>
     <div id="panel-tabs">
       <button data-tab="read" id="tab-read" hidden>READ</button>
       <button data-tab="code" class="active">CODE</button>
@@ -209,6 +214,7 @@
           <table class="keys">
             <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>city / graph / strata</td></tr>
             <tr><td><kbd>L</kbd></td><td>cycle lens</td></tr>
+            <tr><td><kbd>B</kbd></td><td>toggle coupling bridges</td></tr>
             <tr><td><kbd>Esc</kbd></td><td>close menu / panel, up one folder, then open menu</td></tr>
           </table>
         </div>

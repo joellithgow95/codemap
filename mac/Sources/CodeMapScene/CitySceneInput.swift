@@ -16,6 +16,7 @@ public struct CitySceneInput: Equatable, Sendable {
     public var spotlightPaths: Set<String>?
     public var scheme: ResolvedScheme
     public var cameraPreset: CameraPreset
+    public var showTemporalCoupling: Bool
     public var cameraResetTrigger: Int
     public var frameSelectionTrigger: Int
 
@@ -33,6 +34,7 @@ public struct CitySceneInput: Equatable, Sendable {
         spotlightPaths: Set<String>?,
         scheme: ResolvedScheme,
         cameraPreset: CameraPreset,
+        showTemporalCoupling: Bool = true,
         cameraResetTrigger: Int = 0,
         frameSelectionTrigger: Int = 0
     ) {
@@ -51,6 +53,7 @@ public struct CitySceneInput: Equatable, Sendable {
         self.spotlightPaths = spotlightPaths
         self.scheme = scheme
         self.cameraPreset = cameraPreset
+        self.showTemporalCoupling = showTemporalCoupling
         self.cameraResetTrigger = cameraResetTrigger
         self.frameSelectionTrigger = frameSelectionTrigger
     }

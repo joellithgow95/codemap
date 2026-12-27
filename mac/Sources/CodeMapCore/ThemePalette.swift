@@ -83,6 +83,7 @@ public struct ScenePalette: Sendable, Equatable {
     public let beam: RGBColor
     public let arcOut: RGBColor
     public let arcIn: RGBColor
+    public let arcCoupling: RGBColor
     public let graphEdgeQuiet: RGBColor
     public let graphEdgeQuietTo: RGBColor
     public let graphEdgeHot: RGBColor
@@ -129,6 +130,7 @@ public enum ThemePalette: Sendable {
         beam: RGBColor(hex: 0xFF6B6B),
         arcOut: RGBColor(hex: 0x14706A),
         arcIn: RGBColor(hex: 0xB42A2A),
+        arcCoupling: RGBColor(hex: 0x9A5600),
         graphEdgeQuiet: RGBColor(r: 0.65, g: 0.65, b: 0.65),
         graphEdgeQuietTo: RGBColor(r: 0.25, g: 0.25, b: 0.25),
         graphEdgeHot: RGBColor(r: 0.95, g: 0.42, b: 0.42),
@@ -196,6 +198,7 @@ public enum ThemePalette: Sendable {
         beam: RGBColor(hex: 0xFF6B6B),
         arcOut: RGBColor(hex: 0x4ECDC4),
         arcIn: RGBColor(hex: 0xFF6B6B),
+        arcCoupling: RGBColor(hex: 0xF5B841),
         graphEdgeQuiet: RGBColor(r: 0.25, g: 0.25, b: 0.25),
         graphEdgeQuietTo: RGBColor(r: 0.45, g: 0.45, b: 0.45),
         graphEdgeHot: RGBColor(r: 1.0, g: 0.42, b: 0.42),

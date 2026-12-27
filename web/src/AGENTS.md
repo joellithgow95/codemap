@@ -6,7 +6,7 @@
 |--------|------|
 | `main.js` | Everything on screen: loads a map, builds the Three.js Architectural Maquette scene (matte `MeshLambertMaterial` + ink edges, direct render without bloom), runs the frame loop, renders the HUD panels, handles input, live-switches themes |
 | `theme.js` | Canonical Light (Drafting Paper) and Dark (Ink Blueprint) 3D scene palettes (`THEMES`), `resolveScheme()`, `getTheme()`, and `onSchemeChange()` listener for `jrl-scheme-change` and OS preference changes |
-| `data.js` | Pure model code: `buildModel` (per-file history across renames, lines at each commit), `buildTree`, `layoutCity` (treemap → tower and district boxes), `layoutGraph` (force layout of imports) |
+| `data.js` | Pure model code: `buildModel` (per-file history across renames, lines at each commit), `computeTemporalCoupling` (co-change bridges), `buildTree`, `layoutCity` (treemap → tower and district boxes), `layoutGraph` (force layout of imports) |
 | `github.js` | Builds a map document in the browser from the GitHub API + raw content host; with `spec.pull` the history is that PR's commits over the tree at its head, and `listPulls` feeds the menu's PR picker |
 | `local.js` | Builds a map document from a folder the user picks (`showDirectoryPicker`, or `<input webkitdirectory>`): `.gitignore`-aware walk, last N first-parent commits diffed with jsdiff, working tree vs HEAD by blob hash |
 | `git.js` | Read-only `.git` reader for `local.js`: HEAD and refs, loose objects, packfiles and delta chains, inflated with the native `DecompressionStream` |

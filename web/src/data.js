@@ -14,6 +14,102 @@ export const LANG_COLORS = {
   text: '#b8b8b8',
 }
 
+export const TEMPORAL_COUPLING_DEFAULTS = {
+  maxCommitFiles: 25,
+  minSharedCommits: 3,
+  minRatio: 0.4,
+  maxNeighbors: 12,
+}
+
+export function computeTemporalCoupling(files, commits, resolve, opts = {}) {
+  const maxCommitFiles = opts.maxCommitFiles ?? TEMPORAL_COUPLING_DEFAULTS.maxCommitFiles
+  const minSharedCommits = opts.minSharedCommits ?? TEMPORAL_COUPLING_DEFAULTS.minSharedCommits
+  const minRatio = opts.minRatio ?? TEMPORAL_COUPLING_DEFAULTS.minRatio
+  const maxNeighbors = opts.maxNeighbors ?? TEMPORAL_COUPLING_DEFAULTS.maxNeighbors
+
+  const byPathIndex = new Map(files.map((f, i) => [f.path, i]))
+  const fileCommitCounts = new Array(files.length).fill(0)
+  const pairCounts = new Map()
+
+  for (const c of commits) {
+    if (!c.files || c.files.length > maxCommitFiles) continue
+    const uniqueSet = new Set()
+    for (const cf of c.files) {
+      const idx = byPathIndex.get(resolve(cf.path))
+      if (idx !== undefined) uniqueSet.add(idx)
+    }
+    if (uniqueSet.size === 0) continue
+    const unique = [...uniqueSet].sort((a, b) => a - b)
+    for (const idx of unique) fileCommitCounts[idx]++
+    for (let i = 0; i < unique.length; i++) {
+      const a = unique[i]
+      for (let j = i + 1; j < unique.length; j++) {
+        const b = unique[j]
+        const key = `${a}:${b}`
+        pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1)
+      }
+    }
+  }
+
+  const staticImports = files.map((f) => {
+    const set = new Set()
+    for (const p of f.cur?.imports ?? []) {
+      const idx = byPathIndex.get(p)
+      if (idx !== undefined && idx !== f.index) set.add(idx)
+    }
+    return set
+  })
+
+  const buckets = Array.from({ length: files.length }, () => [])
+  for (const [key, sharedCommits] of pairCounts.entries()) {
+    if (sharedCommits < minSharedCommits) continue
+    const sep = key.indexOf(':')
+    const a = Number(key.slice(0, sep))
+    const b = Number(key.slice(sep + 1))
+    const countA = fileCommitCounts[a]
+    const countB = fileCommitCounts[b]
+    const minCount = Math.min(countA, countB)
+    if (minCount <= 0) continue
+    const ratio = sharedCommits / minCount
+    if (ratio + 1e-9 < minRatio) continue
+    const unionCount = countA + countB - sharedCommits
+    const jaccard = unionCount > 0 ? sharedCommits / unionCount : 0
+    const hasStaticImport = staticImports[a].has(b) || staticImports[b].has(a)
+
+    buckets[a].push({
+      path: files[b].path,
+      file: files[b],
+      sharedCommits,
+      ratio,
+      jaccard,
+      hasStaticImport,
+    })
+    buckets[b].push({
+      path: files[a].path,
+      file: files[a],
+      sharedCommits,
+      ratio,
+      jaccard,
+      hasStaticImport,
+    })
+  }
+
+  const cmp = (x, y) => {
+    if (y.sharedCommits !== x.sharedCommits) return y.sharedCommits - x.sharedCommits
+    if (Math.abs(y.ratio - x.ratio) > 1e-12) return y.ratio - x.ratio
+    if (Math.abs(y.jaccard - x.jaccard) > 1e-12) return y.jaccard - x.jaccard
+    return x.path < y.path ? -1 : x.path > y.path ? 1 : 0
+  }
+
+  const byPath = new Map()
+  files.forEach((f, i) => {
+    const list = buckets[i].sort(cmp).slice(0, maxNeighbors)
+    f.coupled = list
+    byPath.set(f.path, list)
+  })
+  return byPath
+}
+
 export function buildModel(data) {
   const alias = new Map()
   data.commits.forEach((c) => c.files.forEach((f) => f.old && alias.set(f.old, f.path)))
@@ -67,7 +163,15 @@ export function buildModel(data) {
   })
   files.sort((a, b) => a.path.localeCompare(b.path))
   files.forEach((f, i) => (f.index = i))
-  return { data, files, count, commits: data.commits, byPath: new Map(files.map((f) => [f.path, f])) }
+  const couplingByPath = computeTemporalCoupling(files, data.commits, resolve)
+  return {
+    data,
+    files,
+    count,
+    commits: data.commits,
+    byPath: new Map(files.map((f) => [f.path, f])),
+    couplingByPath,
+  }
 }
 
 export function existsAt(f, k, count) {

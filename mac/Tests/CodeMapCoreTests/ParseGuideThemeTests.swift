@@ -251,6 +251,7 @@ struct ParseGuideThemeTests {
         #expect(ThemePalette.light.beam.hexUInt32 == 0xFF6B6B)
         #expect(ThemePalette.light.arcOut.hexUInt32 == 0x14706A)
         #expect(ThemePalette.light.arcIn.hexUInt32 == 0xB42A2A)
+        #expect(ThemePalette.light.arcCoupling.hexUInt32 == 0x9A5600)
         #expect(ThemePalette.light.stateColor(for: .added).hexUInt32 == 0x4ECDC4)
         #expect(ThemePalette.light.stateColor(for: .modified).hexUInt32 == 0xFFE66D)
         #expect(ThemePalette.light.stateColor(for: .deleted).hexUInt32 == 0xC81E1E)
@@ -261,6 +262,7 @@ struct ParseGuideThemeTests {
         #expect(ThemePalette.dark.districtTop.hexUInt32 == 0xFF6B6B)
         #expect(ThemePalette.dark.arcOut.hexUInt32 == 0x4ECDC4)
         #expect(ThemePalette.dark.arcIn.hexUInt32 == 0xFF6B6B)
+        #expect(ThemePalette.dark.arcCoupling.hexUInt32 == 0xF5B841)
         #expect(ThemePalette.dark.stateColor(for: .staged).hexUInt32 == 0xF8F8F8)
 
         let low = RGBColor.sampleStops(t: 0, stops: ThemePalette.light.churnStops)

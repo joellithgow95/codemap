@@ -150,6 +150,18 @@ struct MainWorkspaceView: View {
 
                 toolbarDivider
 
+                // Temporal coupling bridges toggle
+                JRLSegmentedChipButton(
+                    title: "Bridges",
+                    isActive: state.showTemporalCoupling,
+                    activeFill: JRLColor.accent3
+                ) {
+                    state.showTemporalCoupling.toggle()
+                }
+                .help("Show temporal coupling (co-change) bridges for the selected file (B)")
+
+                toolbarDivider
+
                 // Appearance toggle
                 HStack(spacing: 3) {
                     JRLSegmentedChipButton(
@@ -301,6 +313,9 @@ struct MainWorkspaceView: View {
             return .handled
         case "l", "L":
             state.cycleLens()
+            return .handled
+        case "b", "B":
+            state.showTemporalCoupling.toggle()
             return .handled
         case "/":
             state.isSearchPresented = true

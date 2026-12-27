@@ -74,6 +74,7 @@ final class CitySceneController {
     private var beamEntity: ModelEntity?
     private var outgoingArcsEntity: ModelEntity?
     private var incomingArcsEntity: ModelEntity?
+    private var couplingArcsEntity: ModelEntity?
 
     // Shared static unit geometry + material cache
     private let unitBoxMesh: MeshResource
@@ -545,6 +546,7 @@ final class CitySceneController {
             || previous?.selectedPath != input.selectedPath
             || previous?.spotlightPaths != input.spotlightPaths
             || previous?.model != input.model
+        let couplingToggleChanged = previous?.showTemporalCoupling != input.showTemporalCoupling
 
         let presetChanged = previous != nil && previous?.cameraPreset != input.cameraPreset
         let resetTriggered = previous != nil && previous?.cameraResetTrigger != input.cameraResetTrigger
@@ -622,6 +624,8 @@ final class CitySceneController {
                 let strataLayout = resolvedStrataLayout(for: input)
                 updateStrata(input: input, strataLayout: strataLayout, palette: palette)
             }
+            updateSelectionAndArcs(input: input, palette: palette)
+        } else if couplingToggleChanged {
             updateSelectionAndArcs(input: input, palette: palette)
         }
 
@@ -1318,6 +1322,12 @@ final class CitySceneController {
         inArcs.isEnabled = false
         selectionRoot.addChild(inArcs)
         incomingArcsEntity = inArcs
+
+        let couplingArcs = ModelEntity()
+        couplingArcs.name = "TemporalCouplingArcs"
+        couplingArcs.isEnabled = false
+        selectionRoot.addChild(couplingArcs)
+        couplingArcsEntity = couplingArcs
     }
 
     private func updateSelectionAndArcs(input: CitySceneInput, palette: ScenePalette) {
@@ -1338,9 +1348,10 @@ final class CitySceneController {
             beamEntity?.isEnabled = false
         }
 
-        // 2. Import arcs
+        // 2. Import & temporal coupling arcs
         var outgoingPairs: [(start: SIMD3<Float>, end: SIMD3<Float>)] = []
         var incomingPairs: [(start: SIMD3<Float>, end: SIMD3<Float>)] = []
+        var couplingPairs: [(start: SIMD3<Float>, end: SIMD3<Float>)] = []
 
         let spotlitPaths = input.spotlightPaths ?? []
         let activeSinglePath: String?
@@ -1364,6 +1375,13 @@ final class CitySceneController {
             for sourceIdx in model.incomingImports(for: path) {
                 if let sourceAnchor = activeAnchor(forFileIndex: sourceIdx, viewMode: mode) {
                     incomingPairs.append((start: sourceAnchor.arcPoint, end: originAnchor.arcPoint))
+                }
+            }
+            if input.showTemporalCoupling {
+                for neighbor in model.temporalCouplings(for: path) {
+                    if let targetAnchor = activeAnchor(forFileIndex: neighbor.fileIndex, viewMode: mode) {
+                        couplingPairs.append((start: originAnchor.arcPoint, end: targetAnchor.arcPoint))
+                    }
                 }
             }
         } else if spotlitPaths.count >= 2 {
@@ -1401,6 +1419,16 @@ final class CitySceneController {
             incomingArcsEntity?.isEnabled = true
         } else {
             incomingArcsEntity?.isEnabled = false
+        }
+
+        if let couplingMesh = ProceduralMeshes.makeDashedBezierArcsMesh(arcs: couplingPairs, radius: arcRadius * 0.92) {
+            couplingArcsEntity?.model = ModelComponent(
+                mesh: couplingMesh,
+                materials: [materials.unlit(color: palette.arcCoupling, opacity: 0.95, doubleSided: false)]
+            )
+            couplingArcsEntity?.isEnabled = true
+        } else {
+            couplingArcsEntity?.isEnabled = false
         }
     }
 

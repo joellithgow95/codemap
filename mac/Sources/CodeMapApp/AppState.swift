@@ -144,6 +144,7 @@ public final class AppState {
     public var isSearchPresented: Bool = false
     public var changedOnlyTree: Bool = true
     public var treeFilterQuery: String = ""
+    public var showTemporalCoupling: Bool = true
 
     // MARK: - Appearance
     public var schemeMode: ColorSchemeMode {
@@ -304,6 +305,7 @@ public final class AppState {
             spotlightPaths: spotlightPaths,
             scheme: resolvedScheme,
             cameraPreset: cameraPreset,
+            showTemporalCoupling: showTemporalCoupling,
             cameraResetTrigger: cameraResetTrigger,
             frameSelectionTrigger: frameSelectionTrigger
         )

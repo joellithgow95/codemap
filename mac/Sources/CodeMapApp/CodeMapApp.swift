@@ -203,6 +203,11 @@ private struct CodeMapCommands: Commands {
                 Button("Cycle Lens") { state.cycleLens() }
                     .keyboardShortcut("l", modifiers: .command)
                     .disabled(state.model == nil)
+                Button(state.showTemporalCoupling ? "Hide Coupling Bridges" : "Show Coupling Bridges") {
+                    state.showTemporalCoupling.toggle()
+                }
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(state.model == nil)
             }
 
             Divider()

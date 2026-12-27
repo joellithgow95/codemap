@@ -100,6 +100,7 @@ public struct CodeMapModel: Sendable, Equatable {
 
     private let outgoingByIndex: [[Int]]
     private let incomingByIndex: [[Int]]
+    private let couplingByIndex: [[TemporalCouplingNeighbor]]
 
     public init(document: MapDocument) {
         self.document = document
@@ -272,6 +273,14 @@ public struct CodeMapModel: Sendable, Equatable {
             outgoing[file.index] = targets
         }
 
+        let coupling = TemporalCouplingAnalyzer.compute(
+            files: builtFiles,
+            commits: document.commits,
+            byPath: pathLookup,
+            resolvePath: resolve,
+            outgoingByIndex: outgoing
+        )
+
         let (rootTree, folderSet) = Self.buildTree(files: builtFiles)
 
         self.files = builtFiles
@@ -281,6 +290,7 @@ public struct CodeMapModel: Sendable, Equatable {
         self.folders = folderSet
         self.outgoingByIndex = outgoing
         self.incomingByIndex = incoming
+        self.couplingByIndex = coupling
     }
 
     // MARK: - Tree Construction
@@ -417,6 +427,16 @@ public struct CodeMapModel: Sendable, Equatable {
     public func outgoingImports(for path: String) -> [Int] {
         guard let idx = byPath[path] else { return [] }
         return outgoingByIndex[idx]
+    }
+
+    public func temporalCouplings(for path: String) -> [TemporalCouplingNeighbor] {
+        guard let idx = byPath[path] else { return [] }
+        return couplingByIndex[idx]
+    }
+
+    public func temporalCouplings(forFileIndex index: Int) -> [TemporalCouplingNeighbor] {
+        guard index >= 0, index < couplingByIndex.count else { return [] }
+        return couplingByIndex[index]
     }
 
     public var hasWorkingTreeChanges: Bool {

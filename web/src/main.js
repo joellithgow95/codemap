@@ -209,6 +209,10 @@ const state = {
   // The running guide ({ entry, i }) and the files its current step spotlights (a Set, or null).
   guide: null,
   spotlight: null,
+  // Temporal coupling (co-change) dashed bridge arcs for the selected file.
+  showCoupling: true,
+  // User override for the inspector's Coupled Files drawer (null = auto-open on desktop when present).
+  couplingOpen: null,
 }
 
 const city = layoutCity(files)
@@ -552,7 +556,11 @@ function rebuildLinks() {
     )
     return
   }
-  if (!file.cur) return
+  if (!file.cur) {
+    // Even deleted files can have temporal coupling bridges to files that still exist at commit k.
+    if (state.showCoupling && file.coupled?.length) addCouplingArcs(file)
+    return
+  }
   const from = currentPosition(file)
   file.cur.imports.forEach((p) => {
     const other = model.byPath.get(p)
@@ -561,6 +569,44 @@ function rebuildLinks() {
   files
     .filter((f) => f.cur?.imports.includes(file.path) && f.exists)
     .forEach((f) => arc(currentPosition(f), from, theme.arcIn))
+  if (state.showCoupling && file.coupled?.length) addCouplingArcs(file)
+}
+
+function addCouplingArcs(file) {
+  const from = currentPosition(file)
+  const positions = []
+  for (const neighbor of file.coupled) {
+    const other = neighbor.file
+    if (!other?.exists) continue
+    const to = currentPosition(other)
+    const chord = from.distanceTo(to)
+    if (chord < 0.05) continue
+    // Lift slightly above solid static import arcs so overlapping pairs stay legible.
+    const mid = from.clone().lerp(to, 0.5)
+    mid.y += 4.5 + chord * 0.32
+    const curve = new THREE.QuadraticBezierCurve3(from, mid, to)
+    const dashes = Math.max(7, Math.min(22, Math.round(chord * 0.45)))
+    const step = 1 / dashes
+    for (let d = 0; d < dashes; d++) {
+      const t0 = d * step + step * 0.12
+      const t1 = d * step + step * 0.72
+      const tm = (t0 + t1) * 0.5
+      const p0 = curve.getPoint(t0)
+      const pm = curve.getPoint(tm)
+      const p1 = curve.getPoint(t1)
+      positions.push(p0.x, p0.y, p0.z, pm.x, pm.y, pm.z, pm.x, pm.y, pm.z, p1.x, p1.y, p1.z)
+    }
+  }
+  if (!positions.length) return
+  const geo = new LineSegmentsGeometry().setPositions(positions)
+  const mat = new LineMaterial({
+    color: theme.arcCoupling,
+    linewidth: 2.2,
+    transparent: true,
+    opacity: 0.95,
+  })
+  mat.resolution.set(innerWidth, innerHeight)
+  groups.links.add(new LineSegments2(geo, mat))
 }
 
 // Guide spotlight tags: a small callout over each lit block, so a phone (no hover card) can read
@@ -1055,6 +1101,7 @@ function select(file, { focus = false } = {}) {
   }
   refreshSelection()
   renderTree()
+  renderLegend()
 }
 
 function fmtTooltip(file) {
@@ -1348,8 +1395,12 @@ function renderLegend() {
       : state.view === 'graph'
         ? '<div class="dim">node size = lines · edge brightens toward the imported file</div>'
         : '<div class="dim">height = lines · footprint = share of its folder</div>'
+  const couplingKey =
+    state.showCoupling && state.selected?.coupled?.some((c) => c.file.exists)
+      ? `<div class="legend-arc"><i class="dashed" style="color:${theme.arcCoupling}"></i>co-change bridge</div>`
+      : ''
   $('hud-legend').innerHTML =
-    items.map(([label, color]) => `<div><i style="color:${color}"></i>${esc(label)}</div>`).join('') + extra
+    items.map(([label, color]) => `<div><i style="color:${color}"></i>${esc(label)}</div>`).join('') + couplingKey + extra
 }
 
 let flashLine = null
@@ -1361,6 +1412,7 @@ function renderPanel() {
   const del = file.events.reduce((s, e) => s + e.del, 0)
   const authors = file.cur?.authors.join(', ') || '—'
   $('panel-meta').innerHTML = `<span><b>${file.lang}</b></span><span><b>${file.cur?.loc ?? 0}</b> lines</span><span><b>${file.events.length}</b> commits</span><span><span class="add">+${add}</span> <span class="del">−${del}</span></span><span>${esc(authors)}</span>${file.cur && file.cur.status !== 'clean' ? `<span class="mod">${file.cur.status.toUpperCase()}</span>` : ''}${file.deleted ? '<span class="del">DELETED</span>' : ''}`
+  renderCoupledSection(file)
   document.querySelectorAll('#panel-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab))
   const body = $('panel-body')
   // Markdown files get a READ tab (rendered, with the diff marked). Opening one lands there; the
@@ -1377,6 +1429,44 @@ function renderPanel() {
   else if (state.tab === 'code') body.replaceChildren(codeView(file))
   else if (state.tab === 'history') body.replaceChildren(historyView(file))
   else body.replaceChildren(symbolsView(file))
+}
+
+function renderCoupledSection(file) {
+  const details = $('panel-coupling')
+  const summary = $('panel-coupling-summary')
+  const list = $('panel-coupling-list')
+  const coupled = file.coupled ?? []
+  const hiddenCount = coupled.filter((c) => !c.hasStaticImport).length
+  details.open = state.couplingOpen !== null ? state.couplingOpen : coupled.length > 0 && !phoneMq.matches
+  summary.innerHTML =
+    `<span>COUPLED FILES (${coupled.length})</span>` +
+    (hiddenCount ? `<span class="coupling-badge hidden">${hiddenCount} hidden</span>` : '')
+  summary.onclick = () => {
+    // Runs before <details> toggles its open attribute, so record the upcoming state.
+    state.couplingOpen = !details.open
+  }
+  if (!coupled.length) {
+    list.innerHTML = '<div class="coupling-empty dim">No strongly coupled files (≥3 shared commits, ≥40% co-change).</div>'
+    return
+  }
+  list.innerHTML = coupled
+    .map((c) => {
+      const pct = Math.round(c.ratio * 100)
+      const jaccardPct = Math.round(c.jaccard * 100)
+      const badge = !c.hasStaticImport
+        ? '<span class="coupling-badge hidden" title="Co-changes without a static import">HIDDEN</span>'
+        : '<span class="coupling-badge static" title="Also statically imported">IMPORT</span>'
+      const gone = c.file.deleted ? ' gone' : ''
+      const tip = `${c.path} — ${c.sharedCommits} shared commits (${pct}% co-change, ${jaccardPct}% Jaccard)`
+      return `<div class="coupling-row${gone}" data-path="${esc(c.path)}" title="${esc(tip)}"><span class="coupling-path">${esc(c.path)}</span>${badge}<span class="coupling-stats">${c.sharedCommits}c · ${pct}%</span></div>`
+    })
+    .join('')
+  list.querySelectorAll('.coupling-row').forEach((row) => {
+    row.onclick = () => {
+      const target = model.byPath.get(row.dataset.path)
+      if (target) select(target, { focus: true })
+    }
+  })
 }
 
 // Rendered markdown with changes marked. Patch source: the PR's whole diff when this is a PR load
@@ -1576,6 +1666,13 @@ function setPlaying(on) {
 }
 $('play').onclick = () => setPlaying(!state.playing)
 $('fly-toggle').onclick = () => setFly(!state.fly)
+function setShowCoupling(on) {
+  state.showCoupling = on
+  $('coupling-toggle').classList.toggle('active', on)
+  rebuildLinks()
+  renderLegend()
+}
+$('coupling-toggle').onclick = () => setShowCoupling(!state.showCoupling)
 
 function toast(msg) {
   const el = $('toast')
@@ -1973,6 +2070,7 @@ window.addEventListener('keydown', (e) => {
     openSearch(true)
   } else if (key === '?') toggleKeys(true)
   else if (key === 'f') setFly(!state.fly)
+  else if (key === 'b') setShowCoupling(!state.showCoupling)
   else if (key === 'g') toggleGuide()
   else if (key === '[') stepGuide(-1)
   else if (key === ']') stepGuide(1)
@@ -2007,6 +2105,7 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight, false)
   labels.setSize(innerWidth, innerHeight)
   outlineMats.forEach((m) => m.resolution.set(innerWidth, innerHeight))
+  groups.links.children.forEach((o) => o.material?.resolution?.set(innerWidth, innerHeight))
   const aspect = innerWidth / innerHeight
   perspCamera.aspect = aspect
   orthoCamera.left = -ORTHO_HALF * aspect

@@ -6,11 +6,14 @@ struct InspectorPanelView: View {
     @Bindable var state: AppState
     @State private var cachedPath: String = ""
     @State private var cachedLines: [AttributedString] = []
+    @State private var couplingExpandedOverride: Bool? = nil
 
     var body: some View {
         if let model = state.model, let file = state.selectedFile {
             VStack(spacing: 0) {
                 inspectorHeader(model: model, file: file)
+                Divider().overlay(JRLColor.borderSubtle)
+                coupledFilesSection(model: model, file: file)
                 Divider().overlay(JRLColor.borderSubtle)
                 tabBar
                 Divider().overlay(JRLColor.borderSubtle)
@@ -128,6 +131,119 @@ struct InspectorPanelView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    // MARK: - Coupled Files Section
+
+    private func coupledFilesSection(model: CodeMapModel, file: ModelFile) -> some View {
+        let coupled = model.temporalCouplings(for: file.path)
+        let hiddenCount = coupled.filter { !$0.hasStaticImport }.count
+        let isExpanded = couplingExpandedOverride ?? !coupled.isEmpty
+        let couplingColor = ThemePalette.palette(for: state.resolvedScheme).arcCoupling.displayColor
+
+        return VStack(spacing: 0) {
+            Button {
+                couplingExpandedOverride = !isExpanded
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(JRLColor.textMuted)
+                        .frame(width: 10)
+
+                    Text(verbatim: "COUPLED FILES (\(coupled.count))")
+                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                        .tracking(1.1)
+                        .foregroundStyle(JRLColor.accentText)
+
+                    if hiddenCount > 0 {
+                        JRLBadge(
+                            text: "\(hiddenCount) hidden",
+                            fill: couplingColor.opacity(0.15),
+                            foreground: couplingColor,
+                            border: couplingColor
+                        )
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(JRLColor.bg.opacity(0.7))
+
+            if isExpanded {
+                Divider().overlay(JRLColor.borderSubtle)
+                if coupled.isEmpty {
+                    Text(verbatim: "No strongly coupled files (≥3 shared commits, ≥40% co-change).")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(JRLColor.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(JRLColor.surface)
+                } else {
+                    let listHeight = min(156, CGFloat(coupled.count) * 30 + 10)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(coupled) { neighbor in
+                                let targetDeleted = model.files[neighbor.fileIndex].deleted
+                                let jaccardPct = Int((neighbor.jaccard * 100.0).rounded())
+                                Button {
+                                    state.selectFile(neighbor.path, frame: true)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(verbatim: neighbor.path)
+                                            .font(.system(.caption, design: .monospaced))
+                                            .foregroundStyle(targetDeleted ? JRLColor.textMuted : JRLColor.text)
+                                            .strikethrough(targetDeleted)
+                                            .lineLimit(1)
+                                            .truncationMode(.head)
+
+                                        Spacer(minLength: 4)
+
+                                        if !neighbor.hasStaticImport {
+                                            JRLBadge(
+                                                text: "HIDDEN",
+                                                fill: couplingColor.opacity(0.15),
+                                                foreground: couplingColor,
+                                                border: couplingColor
+                                            )
+                                        } else {
+                                            JRLBadge(
+                                                text: "IMPORT",
+                                                fill: JRLColor.bg,
+                                                foreground: JRLColor.textMuted,
+                                                border: JRLColor.borderSubtle
+                                            )
+                                        }
+
+                                        Text(verbatim: "\(neighbor.sharedCommits)c · \(neighbor.ratioPercent)%")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(JRLColor.textMuted)
+                                            .fixedSize()
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("\(neighbor.path) — \(neighbor.sharedCommits) shared commits (\(neighbor.ratioPercent)% co-change, \(jaccardPct)% Jaccard)")
+
+                                if neighbor.id != coupled.last?.id {
+                                    Divider().overlay(JRLColor.borderSubtle.opacity(0.6))
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(height: listHeight)
+                    .background(JRLColor.surface)
+                }
+            }
+        }
     }
 
     // MARK: - Tab Bar

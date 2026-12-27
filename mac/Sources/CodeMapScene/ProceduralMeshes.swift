@@ -526,6 +526,88 @@ enum ProceduralMeshes {
         return try? MeshResource.generate(from: [desc])
     }
 
+    /// Batches segmented/dashed quadratic Bézier temporal-coupling arcs into one 3D mesh.
+    /// Elevated slightly above solid import arcs so pairs with both stay visually distinct.
+    static func makeDashedBezierArcsMesh(
+        arcs: [(start: SIMD3<Float>, end: SIMD3<Float>)],
+        radius: Float
+    ) -> MeshResource? {
+        guard !arcs.isEmpty else { return nil }
+        let sides = 4
+        let subSteps = 2
+
+        var positions: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+
+        for (start, end) in arcs {
+            let chord = simd_distance(start, end)
+            guard chord > 0.05 else { continue }
+            var mid = (start + end) * 0.5
+            mid.y += 4.5 + chord * 0.32
+
+            let dashCount = max(7, min(22, Int((chord * 0.45).rounded())))
+            let step = 1.0 / Float(dashCount)
+
+            for d in 0..<dashCount {
+                let t0 = Float(d) * step + step * 0.12
+                let t1 = Float(d) * step + step * 0.72
+                let baseVertex = UInt32(positions.count)
+
+                for s in 0...subSteps {
+                    let u = Float(s) / Float(subSteps)
+                    let t = t0 + (t1 - t0) * u
+                    let inv = 1.0 - t
+                    let point = inv * inv * start + 2.0 * inv * t * mid + t * t * end
+
+                    let rawTangent = 2.0 * inv * (mid - start) + 2.0 * t * (end - mid)
+                    let tangentLen = simd_length(rawTangent)
+                    let tangent = tangentLen > 1e-5 ? rawTangent / tangentLen : SIMD3<Float>(0, 1, 0)
+
+                    let refUp: SIMD3<Float> = abs(tangent.y) > 0.92 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+                    let sideA = simd_normalize(simd_cross(refUp, tangent))
+                    let sideB = simd_normalize(simd_cross(tangent, sideA))
+
+                    let taper = 0.78 + 0.22 * sin(t * .pi)
+                    let r = radius * taper
+
+                    positions.append(point + sideA * r)
+                    positions.append(point + sideB * r)
+                    positions.append(point - sideA * r)
+                    positions.append(point - sideB * r)
+                }
+
+                for s in 0..<subSteps {
+                    let ring0 = baseVertex + UInt32(s * sides)
+                    let ring1 = baseVertex + UInt32((s + 1) * sides)
+                    for k in 0..<sides {
+                        let next = (k + 1) % sides
+                        let a = ring0 + UInt32(k)
+                        let b = ring0 + UInt32(next)
+                        let c = ring1 + UInt32(next)
+                        let dIdx = ring1 + UInt32(k)
+                        indices.append(contentsOf: [a, b, c, a, c, dIdx])
+                    }
+                }
+
+                // Cap start and end of each dash so segments read cleanly from every angle.
+                let startRing = baseVertex
+                let endRing = baseVertex + UInt32(subSteps * sides)
+                indices.append(contentsOf: [
+                    startRing, startRing + 2, startRing + 1,
+                    startRing, startRing + 3, startRing + 2,
+                    endRing, endRing + 1, endRing + 2,
+                    endRing, endRing + 2, endRing + 3,
+                ])
+            }
+        }
+
+        guard !indices.isEmpty else { return nil }
+        var desc = MeshDescriptor(name: "TemporalCouplingArcs")
+        desc.positions = MeshBuffer(positions)
+        desc.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [desc])
+    }
+
     // MARK: - Helpers
 
     private static func buildFlatMesh(

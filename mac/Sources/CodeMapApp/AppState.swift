@@ -10,6 +10,8 @@ public struct ParsedGuideEntry: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let path: String
+    public let author: String?
+    public let isPRComment: Bool
     public let parseResult: GuideParseResult
     public let validation: GuideValidationResult?
 
@@ -24,12 +26,16 @@ public struct ParsedGuideEntry: Identifiable, Equatable, Sendable {
     public init(
         name: String,
         path: String,
+        author: String? = nil,
+        isPRComment: Bool = false,
         parseResult: GuideParseResult,
         validation: GuideValidationResult?
     ) {
         self.id = path
         self.name = name
         self.path = path
+        self.author = author
+        self.isPRComment = isPRComment
         self.parseResult = parseResult
         self.validation = validation
     }
@@ -55,6 +61,13 @@ public enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum MarkdownDiffScope: String, CaseIterable, Identifiable, Sendable {
+    case wholePR
+    case selectedCommit
+
+    public var id: String { rawValue }
+}
+
 public struct RecentRepo: Identifiable, Equatable, Hashable, Sendable {
     public let url: URL
     public var id: String { url.path }
@@ -76,21 +89,51 @@ public final class AppState {
     private static let maxRecentRepos = 10
 
     // MARK: - Loaded Repository State
+    public var repositoryID: String = ""
     public var repoURL: URL?
     public var repoDisplayName: String = ""
     public var model: CodeMapModel?
     public var layout: CityLayout?
+    public var graphLayout: GraphLayout?
+    public var strataLayout: StrataLayout?
     public var guides: [ParsedGuideEntry] = []
 
     public var isLoading: Bool = false
     public var loadingMessage: String = ""
     public var errorMessage: String?
 
+    // MARK: - Remote GitHub State & Auth
+    public var githubContext: GitHubLoadContext?
+    public var githubSpecInput: String = ""
+    public var githubCommitLimit: Int = 50
+    public var isGitHubSheetPresented: Bool = false
+    public var githubAuthSource: GitHubAuthSource = .none
+    public var githubAuthStatusMessage: String?
+    public var openPulls: [GitHubPullSummary] = []
+    public var isLoadingPulls: Bool = false
+    public var pullsErrorMessage: String?
+    public var remoteLoadingPaths: Set<String> = []
+    public var markdownDiffScope: MarkdownDiffScope = .wholePR
+
+    // In-memory only token for `gh auth token` — never logged, never persisted to disk.
+    private var transientGHToken: String?
+    private let keychainStore = GitHubKeychainStore()
+    private let ghCLILookup = GitHubCLITokenLookup()
+
+    // MARK: - Live Repo Watching
+    public var isLiveWatching: Bool = true
+    public var isBackgroundRescanning: Bool = false
+    private var repoWatcher: LocalRepoWatcher?
+    private var liveRescanTask: Task<Void, Never>?
+    private var pendingLiveRescan = false
+    private var lastSnapshotFingerprint: String = ""
+
     // MARK: - Timeline & Playback
     public var commitIndex: Int = 0
     public var isPlaying: Bool = false
 
     // MARK: - View, Navigation & Inspector
+    public var viewMode: CodeMapViewMode = .city
     public var lens: CodeMapLens = .change
     public var focusPath: String = ""
     public var selectedPath: String?
@@ -120,7 +163,7 @@ public final class AppState {
     public var activeStepIndex: Int = 0
     private var activeGuideStates: [EffectiveGuideStepState] = []
 
-    // MARK: - On-Demand Blame Cache
+    // MARK: - On-Demand Blame & Remote File Tasks
     public var blameCache: [String: [Int]] = [:]
     public var blameLoadingPaths: Set<String> = []
 
@@ -131,6 +174,8 @@ public final class AppState {
     private var scanTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
     private var blameTasks: [String: Task<Void, Never>] = [:]
+    private var remoteFetchTasks: [String: Task<Void, Never>] = [:]
+    private var pullsTask: Task<Void, Never>?
     private var handledLaunchArgs = false
 
     public init() {
@@ -142,9 +187,20 @@ public final class AppState {
             self.schemeMode = .system
         }
         self.recentRepos = Self.loadRecentRepos()
+        if self.keychainStore.hasStoredToken() {
+            self.githubAuthSource = .keychain
+        }
     }
 
     // MARK: - Derived State
+
+    public var isGHCLIInstalled: Bool {
+        ghCLILookup.locateExecutable() != nil
+    }
+
+    public var isRemoteGitHubRepo: Bool {
+        githubContext != nil || model?.document.source == "github"
+    }
 
     public var resolvedScheme: ResolvedScheme {
         switch schemeMode {
@@ -163,7 +219,7 @@ public final class AppState {
     }
 
     public var isWorkingTree: Bool {
-        guard let model else { return false }
+        guard let model, !isRemoteGitHubRepo else { return false }
         return commitIndex >= model.commitCount
     }
 
@@ -179,8 +235,7 @@ public final class AppState {
 
     public var isSelectedFileMarkdown: Bool {
         guard let file = selectedFile else { return false }
-        let lower = file.path.lowercased()
-        return file.lang == "markdown" || lower.hasSuffix(".md") || lower.hasSuffix(".markdown")
+        return file.lang == "markdown" || Parse.isMarkdownPath(file.path)
     }
 
     public var availableInspectorTabs: [InspectorTab] {
@@ -236,8 +291,12 @@ public final class AppState {
     public var sceneInput: CitySceneInput? {
         guard let model, let layout else { return nil }
         return CitySceneInput(
+            repositoryID: repositoryID,
             model: model,
             layout: layout,
+            graphLayout: graphLayout,
+            strataLayout: strataLayout,
+            viewMode: viewMode,
             commitIndex: commitIndex,
             lens: lens,
             focusPath: focusPath,
@@ -250,7 +309,56 @@ public final class AppState {
         )
     }
 
-    // MARK: - Repository Loading
+    // MARK: - GitHub Auth Management (Keychain & `gh auth token`)
+
+    public func saveKeychainToken(_ rawToken: String) {
+        do {
+            try keychainStore.saveToken(rawToken)
+            transientGHToken = nil
+            githubAuthSource = .keychain
+            githubAuthStatusMessage = "Token saved to macOS Keychain."
+        } catch {
+            githubAuthStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func enableGHCLIAuth() async {
+        do {
+            let token = try await ghCLILookup.fetchToken()
+            transientGHToken = token
+            githubAuthSource = .ghCLI
+            githubAuthStatusMessage = "Using `gh auth token` in memory (not written to disk)."
+        } catch {
+            githubAuthStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func clearGitHubAuth() {
+        transientGHToken = nil
+        try? keychainStore.deleteToken()
+        githubAuthSource = .none
+        githubAuthStatusMessage = "Cleared GitHub authentication."
+    }
+
+    private func resolveActiveGitHubToken() async -> String? {
+        switch githubAuthSource {
+        case .none:
+            return nil
+        case .keychain:
+            return keychainStore.loadToken()
+        case .ghCLI:
+            if let cached = transientGHToken {
+                return cached
+            }
+            if let fresh = try? await ghCLILookup.fetchToken() {
+                transientGHToken = fresh
+                return fresh
+            }
+            return nil
+        }
+    }
+
+    // MARK: - Local Repository Loading
 
     public func presentOpenPanel() {
         let panel = NSOpenPanel()
@@ -266,10 +374,20 @@ public final class AppState {
         }
     }
 
+    public func presentGitHubSheet(prefillCurrentRepo: Bool = false) {
+        if prefillCurrentRepo, let ctx = githubContext {
+            githubSpecInput = "\(ctx.owner)/\(ctx.repo)"
+        }
+        pullsErrorMessage = nil
+        isGitHubSheetPresented = true
+    }
+
     public func openRepository(at url: URL, preserveNavigation: Bool = false) {
         let standardized = url.standardizedFileURL
         stopPlayback()
         cancelAllBlameTasks()
+        cancelAllRemoteFetchTasks()
+        stopRepoWatcher()
         scanTask?.cancel()
 
         let previousFocus = preserveNavigation ? focusPath : ""
@@ -290,20 +408,28 @@ public final class AppState {
                     )
                     let builtModel = CodeMapModel(document: scanResult.document)
                     let builtLayout = CityLayout.compute(model: builtModel)
+                    let builtGraph = CityLayout.computeGraph(model: builtModel, cityLayout: builtLayout)
+                    let builtStrata = StrataLayout.compute(model: builtModel)
                     let parsedGuides = Self.parseAndValidateGuides(scanResult.guides, against: builtModel)
-                    return (scanResult.rootURL, builtModel, builtLayout, parsedGuides)
+                    let fingerprint = Self.snapshotFingerprint(document: scanResult.document, guides: scanResult.guides)
+                    return (scanResult.rootURL, builtModel, builtLayout, builtGraph, builtStrata, parsedGuides, fingerprint)
                 }.value
 
                 guard !Task.isCancelled, let self else { return }
-                let (rootURL, builtModel, builtLayout, parsedGuides) = result
+                let (rootURL, builtModel, builtLayout, builtGraph, builtStrata, parsedGuides, fingerprint) = result
 
+                self.repositoryID = "local:\(rootURL.resolvingSymlinksInPath().path)"
                 self.repoURL = rootURL
+                self.githubContext = nil
                 self.repoDisplayName = builtModel.document.repo.isEmpty
                     ? rootURL.lastPathComponent
                     : builtModel.document.repo
                 self.model = builtModel
                 self.layout = builtLayout
+                self.graphLayout = builtGraph
+                self.strataLayout = builtStrata
                 self.guides = parsedGuides
+                self.lastSnapshotFingerprint = fingerprint
                 self.blameCache = [:]
                 self.blameLoadingPaths = []
                 self.activeGuideID = nil
@@ -330,6 +456,7 @@ public final class AppState {
                 self.addRecentRepo(rootURL)
                 self.isLoading = false
                 self.loadingMessage = ""
+                self.startRepoWatcherIfNeeded(for: rootURL)
             } catch is CancellationError {
                 return
             } catch {
@@ -344,14 +471,403 @@ public final class AppState {
     public func rescanCurrentRepository() {
         if let repoURL {
             openRepository(at: repoURL, preserveNavigation: true)
+        } else if let ctx = githubContext {
+            let spec = ctx.pullNumber.map { "\(ctx.owner)/\(ctx.repo)#\($0)" } ?? "\(ctx.owner)/\(ctx.repo)"
+            openGitHubRepository(specInput: spec, commitLimit: githubCommitLimit)
         } else if model != nil {
             openBundledDemo()
         }
     }
 
+    // MARK: - Live Local Repo Watching
+
+    public func toggleLiveWatching() {
+        isLiveWatching.toggle()
+        if isLiveWatching, let repoURL {
+            startRepoWatcherIfNeeded(for: repoURL)
+        } else {
+            stopRepoWatcher()
+        }
+    }
+
+    private func startRepoWatcherIfNeeded(for rootURL: URL) {
+        stopRepoWatcher()
+        guard isLiveWatching else { return }
+        let watcher = LocalRepoWatcher(rootURL: rootURL, debounceInterval: 0.45) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.triggerLiveRescan()
+            }
+        }
+        watcher.start()
+        repoWatcher = watcher
+    }
+
+    private func stopRepoWatcher() {
+        repoWatcher?.stop()
+        repoWatcher = nil
+        liveRescanTask?.cancel()
+        liveRescanTask = nil
+        pendingLiveRescan = false
+        isBackgroundRescanning = false
+    }
+
+    private func triggerLiveRescan() {
+        guard isLiveWatching, let targetURL = repoURL, !isLoading else { return }
+        if isBackgroundRescanning {
+            pendingLiveRescan = true
+            return
+        }
+
+        isBackgroundRescanning = true
+        pendingLiveRescan = false
+        let expectedRepoID = repositoryID
+
+        liveRescanTask = Task { [weak self] in
+            do {
+                let result = try await Task.detached(priority: .utility) {
+                    let scanner = LocalGitScanner()
+                    let scanResult = try await scanner.scan(
+                        repositoryURL: targetURL,
+                        commitLimit: 100,
+                        includePatches: true
+                    )
+                    let fingerprint = Self.snapshotFingerprint(document: scanResult.document, guides: scanResult.guides)
+                    let builtModel = CodeMapModel(document: scanResult.document)
+                    let builtLayout = CityLayout.compute(model: builtModel)
+                    let builtGraph = CityLayout.computeGraph(model: builtModel, cityLayout: builtLayout)
+                    let builtStrata = StrataLayout.compute(model: builtModel)
+                    let parsedGuides = Self.parseAndValidateGuides(scanResult.guides, against: builtModel)
+                    return (builtModel, builtLayout, builtGraph, builtStrata, parsedGuides, fingerprint)
+                }.value
+
+                guard !Task.isCancelled, let self, self.repositoryID == expectedRepoID else { return }
+                let (builtModel, builtLayout, builtGraph, builtStrata, parsedGuides, fingerprint) = result
+
+                if fingerprint != self.lastSnapshotFingerprint {
+                    self.applyLiveRescan(
+                        model: builtModel,
+                        layout: builtLayout,
+                        graphLayout: builtGraph,
+                        strataLayout: builtStrata,
+                        guides: parsedGuides,
+                        fingerprint: fingerprint
+                    )
+                }
+            } catch {
+                // Transient mid-commit/rebase git lock errors are ignored; next FS event will rescan cleanly.
+            }
+
+            guard let self else { return }
+            self.isBackgroundRescanning = false
+            if self.pendingLiveRescan {
+                self.pendingLiveRescan = false
+                self.triggerLiveRescan()
+            }
+        }
+    }
+
+    private func applyLiveRescan(
+        model builtModel: CodeMapModel,
+        layout builtLayout: CityLayout,
+        graphLayout builtGraph: GraphLayout,
+        strataLayout builtStrata: StrataLayout,
+        guides parsedGuides: [ParsedGuideEntry],
+        fingerprint: String
+    ) {
+        let oldModel = self.model
+        let wasWorkingTree = self.isWorkingTree
+        let wasAtLatestCommit = oldModel.map { self.commitIndex == max(0, $0.commitCount - 1) } ?? false
+        let previousCommitSHA = self.currentCommit?.sha
+        let previousFocus = self.focusPath
+        let previousSelection = self.selectedPath
+        let previousGuideID = self.activeGuideID
+        let previousStep = self.activeStepIndex
+
+        self.model = builtModel
+        self.layout = builtLayout
+        self.graphLayout = builtGraph
+        self.strataLayout = builtStrata
+        self.guides = parsedGuides
+        self.lastSnapshotFingerprint = fingerprint
+        self.blameCache = [:]
+        self.blameLoadingPaths = []
+
+        // Keep user anchored cleanly without jumping backwards unexpectedly.
+        if wasWorkingTree {
+            self.commitIndex = builtModel.hasWorkingTreeChanges
+                ? builtModel.commitCount
+                : builtModel.defaultCommitIndex()
+        } else if wasAtLatestCommit {
+            self.commitIndex = builtModel.defaultCommitIndex()
+        } else if let sha = previousCommitSHA,
+                  let matchedIdx = builtModel.commits.firstIndex(where: { $0.sha == sha })
+        {
+            self.commitIndex = matchedIdx
+        } else {
+            self.commitIndex = min(self.commitIndex, builtModel.commitCount)
+        }
+
+        // Preserve focus & selection if they still exist in the rescanned repo.
+        self.focusPath = builtModel.folders.contains(previousFocus) ? previousFocus : ""
+        if let prev = previousSelection, builtModel.file(atPath: prev) != nil {
+            self.selectedPath = prev
+            self.loadBlameIfNeeded(for: prev)
+        } else {
+            self.selectedPath = nil
+        }
+
+        // Keep active guide alive if still valid.
+        if let guideID = previousGuideID,
+           let entry = parsedGuides.first(where: { $0.id == guideID }),
+           let guide = entry.guide,
+           !guide.steps.isEmpty
+        {
+            self.activeGuideStates = GuideParser.effectiveStates(
+                for: guide,
+                in: builtModel,
+                initialView: self.viewMode,
+                initialLens: self.lens,
+                initialCommitIndex: self.commitIndex
+            )
+            self.activeStepIndex = min(previousStep, guide.steps.count - 1)
+        } else if previousGuideID != nil {
+            self.closeGuide()
+        }
+    }
+
+    // MARK: - GitHub Repository & PR Loading
+
+    public func openGitHubRepository(
+        specInput: String? = nil,
+        pullOverride: Int? = nil,
+        commitLimit: Int? = nil
+    ) {
+        let rawInput = (specInput ?? githubSpecInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawInput.isEmpty else {
+            errorMessage = "Enter a GitHub repository (owner/name, owner/name#123, or URL)."
+            return
+        }
+
+        let parsedSpec: GitHubRepoSpec
+        do {
+            let base = try GitHubRepoSpec.parse(rawInput)
+            if let pullOverride {
+                parsedSpec = GitHubRepoSpec(owner: base.owner, repo: base.repo, ref: nil, pull: pullOverride)
+            } else {
+                parsedSpec = base
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        githubSpecInput = parsedSpec.displaySpec
+        let effectiveLimit = commitLimit ?? githubCommitLimit
+
+        stopPlayback()
+        cancelAllBlameTasks()
+        cancelAllRemoteFetchTasks()
+        stopRepoWatcher()
+        scanTask?.cancel()
+
+        isGitHubSheetPresented = false
+        isLoading = true
+        loadingMessage = "Connecting to GitHub (\(parsedSpec.displaySpec))…"
+        errorMessage = nil
+
+        scanTask = Task { [weak self] in
+            guard let self else { return }
+            let token = await self.resolveActiveGitHubToken()
+            let onProgress: @Sendable (String, Int, Int) -> Void = { [weak self] stage, done, total in
+                let msg = total > 1 ? "GitHub: \(stage) \(done)/\(total)" : "GitHub: \(stage)…"
+                Task { @MainActor [weak self] in
+                    self?.loadingMessage = msg
+                }
+            }
+
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let client = GitHubClient()
+                    let loadResult = try await client.loadRepository(
+                        spec: parsedSpec,
+                        token: token,
+                        commitLimit: effectiveLimit,
+                        onProgress: onProgress
+                    )
+                    let builtModel = CodeMapModel(document: loadResult.document)
+                    let builtLayout = CityLayout.compute(model: builtModel)
+                    let builtGraph = CityLayout.computeGraph(model: builtModel, cityLayout: builtLayout)
+                    let builtStrata = StrataLayout.compute(model: builtModel)
+                    let parsedGuides = Self.parseAndValidateGuides(loadResult.guides, against: builtModel)
+                    return (loadResult, builtModel, builtLayout, builtGraph, builtStrata, parsedGuides)
+                }.value
+
+                guard !Task.isCancelled else { return }
+                let (loadResult, builtModel, builtLayout, builtGraph, builtStrata, parsedGuides) = result
+
+                self.repositoryID = "github:\(parsedSpec.fullName)#\(parsedSpec.pull ?? 0)@\(parsedSpec.ref ?? "")"
+                self.repoURL = nil
+                self.githubContext = loadResult.context
+                self.repoDisplayName = "\(parsedSpec.owner)/\(parsedSpec.repo)"
+                self.model = builtModel
+                self.layout = builtLayout
+                self.graphLayout = builtGraph
+                self.strataLayout = builtStrata
+                self.guides = parsedGuides
+                self.blameCache = [:]
+                self.blameLoadingPaths = []
+                self.activeGuideID = nil
+                self.activeGuideStates = []
+                self.activeStepIndex = 0
+                self.markdownDiffScope = .wholePR
+                self.commitIndex = max(0, builtModel.commitCount - 1)
+                self.focusPath = ""
+                self.selectedPath = nil
+                self.cameraPreset = .iso
+                self.cameraResetTrigger += 1
+                self.changedOnlyTree = builtModel.commitCount > 0
+                self.isLoading = false
+                self.loadingMessage = ""
+            } catch is CancellationError {
+                return
+            } catch {
+                self.isLoading = false
+                self.loadingMessage = ""
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func fetchOpenPulls(for rawInput: String) {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetText: String
+        if !trimmed.isEmpty {
+            targetText = trimmed
+        } else if let ctx = githubContext {
+            targetText = "\(ctx.owner)/\(ctx.repo)"
+        } else {
+            pullsErrorMessage = "Enter a GitHub repo (owner/name) to list open pull requests."
+            openPulls = []
+            return
+        }
+
+        let spec: GitHubRepoSpec
+        do {
+            spec = try GitHubRepoSpec.parse(targetText)
+        } catch {
+            pullsErrorMessage = error.localizedDescription
+            openPulls = []
+            return
+        }
+
+        pullsTask?.cancel()
+        isLoadingPulls = true
+        pullsErrorMessage = nil
+
+        pullsTask = Task { [weak self] in
+            guard let self else { return }
+            let token = await self.resolveActiveGitHubToken()
+            do {
+                let pulls = try await Task.detached(priority: .userInitiated) {
+                    let client = GitHubClient()
+                    return try await client.listPulls(spec: spec, token: token)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.openPulls = pulls
+                self.isLoadingPulls = false
+                if pulls.isEmpty {
+                    self.pullsErrorMessage = "No open pull requests in \(spec.fullName)."
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                self.openPulls = []
+                self.isLoadingPulls = false
+                self.pullsErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Lazily fetches file text for a remote GitHub file whose text was omitted during initial load.
+    public func loadRemoteFileTextIfNeeded(for path: String) {
+        guard let ctx = githubContext,
+              let currentModel = model,
+              let file = currentModel.file(atPath: path),
+              let cur = file.cur,
+              cur.remote == true,
+              cur.text == nil,
+              !file.binary,
+              !remoteLoadingPaths.contains(path)
+        else {
+            return
+        }
+
+        let expectedRepoID = repositoryID
+        let blobSHA = cur.sha
+        let lang = file.lang
+
+        remoteLoadingPaths.insert(path)
+        remoteFetchTasks[path]?.cancel()
+        remoteFetchTasks[path] = Task { [weak self] in
+            guard let self else { return }
+            let token = await self.resolveActiveGitHubToken()
+
+            let fetchedText: String? = await Task.detached(priority: .userInitiated) {
+                let client = GitHubClient()
+                return try? await client.fetchFileText(
+                    owner: ctx.owner,
+                    repo: ctx.repo,
+                    commitSHA: ctx.commitSHA,
+                    path: path,
+                    blobSHA: blobSHA,
+                    token: token
+                )
+            }.value
+
+            guard !Task.isCancelled, self.repositoryID == expectedRepoID else { return }
+            self.remoteLoadingPaths.remove(path)
+            self.remoteFetchTasks.removeValue(forKey: path)
+
+            guard let latestModel = self.model else { return }
+            var updatedDoc = latestModel.document
+            guard let docIdx = updatedDoc.files.firstIndex(where: { $0.path == path }) else { return }
+
+            if let text = fetchedText {
+                let resolver = Parse.ImportResolver(paths: updatedDoc.files.map(\.path))
+                updatedDoc.files[docIdx].text = text
+                updatedDoc.files[docIdx].loc = Parse.countLines(text)
+                updatedDoc.files[docIdx].symbols = Parse.parsesSymbols(lang: lang)
+                    ? Parse.extractSymbols(text: text, lang: lang)
+                    : []
+                updatedDoc.files[docIdx].imports = Parse.extractImports(
+                    text: text,
+                    lang: lang,
+                    path: path,
+                    resolver: resolver
+                )
+            } else {
+                updatedDoc.files[docIdx].binary = true
+            }
+
+            self.model = CodeMapModel(document: updatedDoc)
+        }
+    }
+
+    private func cancelAllRemoteFetchTasks() {
+        for task in remoteFetchTasks.values {
+            task.cancel()
+        }
+        remoteFetchTasks.removeAll()
+        remoteLoadingPaths.removeAll()
+    }
+
+    // MARK: - Bundled Demo & Close
+
     public func openBundledDemo() {
         stopPlayback()
         cancelAllBlameTasks()
+        cancelAllRemoteFetchTasks()
+        stopRepoWatcher()
         scanTask?.cancel()
 
         isLoading = true
@@ -371,10 +887,9 @@ public final class AppState {
                     let doc = try DemoLoader.load(from: demoURL)
                     let builtModel = CodeMapModel(document: doc)
                     let builtLayout = CityLayout.compute(model: builtModel)
+                    let builtGraph = CityLayout.computeGraph(model: builtModel, cityLayout: builtLayout)
+                    let builtStrata = StrataLayout.compute(model: builtModel)
 
-                    // Extract any committed guides embedded in the demo map document,
-                    // falling back to DemoGuides bundled in the app or checkout when the
-                    // demo snapshot predates .codemap/guides/.
                     let guidePrefix = "\(GuideParser.guideDirectory)/"
                     var embeddedGuides: [LoadedGuideFile] = doc.files.compactMap { file in
                         guard file.path.hasPrefix(guidePrefix),
@@ -389,17 +904,21 @@ public final class AppState {
                         embeddedGuides = Self.loadGuidesFromDirectory(guidesDir)
                     }
                     let parsedGuides = Self.parseAndValidateGuides(embeddedGuides, against: builtModel)
-                    return (builtModel, builtLayout, parsedGuides)
+                    return (builtModel, builtLayout, builtGraph, builtStrata, parsedGuides)
                 }.value
 
                 guard !Task.isCancelled, let self else { return }
-                let (builtModel, builtLayout, parsedGuides) = result
+                let (builtModel, builtLayout, builtGraph, builtStrata, parsedGuides) = result
 
+                self.repositoryID = "demo:joellithgow95-codemap"
                 self.repoURL = nil
+                self.githubContext = nil
                 let baseName = builtModel.document.repo.isEmpty ? "codemap" : builtModel.document.repo
                 self.repoDisplayName = "\(baseName) (demo)"
                 self.model = builtModel
                 self.layout = builtLayout
+                self.graphLayout = builtGraph
+                self.strataLayout = builtStrata
                 self.guides = parsedGuides
                 self.blameCache = [:]
                 self.blameLoadingPaths = []
@@ -428,11 +947,17 @@ public final class AppState {
     public func closeRepository() {
         stopPlayback()
         cancelAllBlameTasks()
+        cancelAllRemoteFetchTasks()
+        stopRepoWatcher()
         scanTask?.cancel()
+        repositoryID = ""
         repoURL = nil
+        githubContext = nil
         repoDisplayName = ""
         model = nil
         layout = nil
+        graphLayout = nil
+        strataLayout = nil
         guides = []
         selectedPath = nil
         focusPath = ""
@@ -449,6 +974,13 @@ public final class AppState {
     public func handleIncomingURL(_ url: URL) {
         if url.scheme?.lowercased() == "codemap" {
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+            if let ghValue = components.queryItems?.first(where: { $0.name == "gh" })?.value,
+               !ghValue.isEmpty
+            {
+                let prValue = components.queryItems?.first(where: { $0.name == "pr" })?.value.flatMap(Int.init)
+                openGitHubRepository(specInput: ghValue, pullOverride: prValue)
+                return
+            }
             if let pathValue = components.queryItems?.first(where: { $0.name == "path" })?.value,
                !pathValue.isEmpty
             {
@@ -534,6 +1066,7 @@ public final class AppState {
         }
 
         loadBlameIfNeeded(for: path)
+        loadRemoteFileTextIfNeeded(for: path)
     }
 
     public func jumpToLine(_ line: Int) {
@@ -564,15 +1097,20 @@ public final class AppState {
 
     // MARK: - Timeline & Playback
 
+    public func maxTimelineIndex(for model: CodeMapModel) -> Int {
+        isRemoteGitHubRepo ? max(0, model.commitCount - 1) : model.commitCount
+    }
+
     public func stepCommit(_ delta: Int) {
         guard let model else { return }
-        let clamped = max(0, min(model.commitCount, commitIndex + delta))
-        commitIndex = clamped
+        let upper = maxTimelineIndex(for: model)
+        commitIndex = max(0, min(upper, commitIndex + delta))
     }
 
     public func setCommitIndex(_ index: Int) {
         guard let model else { return }
-        commitIndex = max(0, min(model.commitCount, index))
+        let upper = maxTimelineIndex(for: model)
+        commitIndex = max(0, min(upper, index))
     }
 
     public func togglePlay() {
@@ -581,7 +1119,9 @@ public final class AppState {
             return
         }
         guard let model, model.commitCount > 0 else { return }
-        let lastIndex = model.hasWorkingTreeChanges ? model.commitCount : max(0, model.commitCount - 1)
+        let lastIndex = (!isRemoteGitHubRepo && model.hasWorkingTreeChanges)
+            ? model.commitCount
+            : max(0, model.commitCount - 1)
         if commitIndex >= lastIndex {
             commitIndex = 0
         }
@@ -591,7 +1131,9 @@ public final class AppState {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(650))
                 guard !Task.isCancelled, let self, let model = self.model else { break }
-                let end = model.hasWorkingTreeChanges ? model.commitCount : max(0, model.commitCount - 1)
+                let end = (!self.isRemoteGitHubRepo && model.hasWorkingTreeChanges)
+                    ? model.commitCount
+                    : max(0, model.commitCount - 1)
                 if self.commitIndex < end {
                     self.commitIndex += 1
                 } else {
@@ -608,7 +1150,11 @@ public final class AppState {
         playbackTask = nil
     }
 
-    // MARK: - Lenses & Camera
+    // MARK: - View Modes, Lenses & Camera
+
+    public func setViewMode(_ mode: CodeMapViewMode) {
+        viewMode = mode
+    }
 
     public func cycleLens() {
         let all = CodeMapLens.allCases
@@ -645,7 +1191,7 @@ public final class AppState {
         activeGuideStates = GuideParser.effectiveStates(
             for: guide,
             in: model,
-            initialView: .city,
+            initialView: viewMode,
             initialLens: lens,
             initialCommitIndex: commitIndex
         )
@@ -677,9 +1223,11 @@ public final class AppState {
     private func applyCurrentGuideStep() {
         guard let effective = activeEffectiveStep, let model else { return }
         stopPlayback()
+        viewMode = effective.view
         lens = effective.lens
         if let targetCommit = effective.commitIndex {
-            commitIndex = max(0, min(model.commitCount, targetCommit))
+            let upper = maxTimelineIndex(for: model)
+            commitIndex = max(0, min(upper, targetCommit))
         }
         if let camera = effective.camera {
             cameraPreset = camera
@@ -801,6 +1349,26 @@ public final class AppState {
 
     // MARK: - Helpers
 
+    nonisolated private static func snapshotFingerprint(
+        document: MapDocument,
+        guides: [LoadedGuideFile]
+    ) -> String {
+        var parts: [String] = [
+            document.head,
+            document.branch,
+            String(document.commits.count),
+            document.commits.last?.sha ?? "",
+            String(document.files.count),
+        ]
+        for file in document.files {
+            parts.append("\(file.path)|\(file.status)|\(file.loc)|\(file.bytes)|\(file.dirtyLines.count)")
+        }
+        for guide in guides {
+            parts.append("\(guide.path)|\(guide.rawYAML.count)")
+        }
+        return parts.joined(separator: "\n")
+    }
+
     nonisolated private static func parseAndValidateGuides(
         _ files: [LoadedGuideFile],
         against model: CodeMapModel
@@ -811,6 +1379,8 @@ public final class AppState {
             return ParsedGuideEntry(
                 name: file.name,
                 path: file.path,
+                author: file.author,
+                isPRComment: file.isPRComment,
                 parseResult: parsed,
                 validation: validation
             )

@@ -88,6 +88,22 @@ struct MainWorkspaceView: View {
     private var topToolbar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                // View Modes (City / Graph / Strata)
+                HStack(spacing: 3) {
+                    ForEach(Array(CodeMapViewMode.allCases.enumerated()), id: \.element.id) { idx, mode in
+                        JRLSegmentedChipButton(
+                            title: mode.label.capitalized,
+                            isActive: state.viewMode == mode,
+                            activeFill: JRLColor.accent2
+                        ) {
+                            state.setViewMode(mode)
+                        }
+                        .help("\(mode.hint) (\(idx + 1))")
+                    }
+                }
+
+                toolbarDivider
+
                 // Lenses
                 HStack(spacing: 3) {
                     ForEach(CodeMapLens.allCases) { lens in
@@ -275,16 +291,13 @@ struct MainWorkspaceView: View {
         guard press.modifiers.isEmpty else { return .ignored }
         switch press.characters {
         case "1":
-            state.lens = .change
+            state.setViewMode(.city)
             return .handled
         case "2":
-            state.lens = .language
+            state.setViewMode(.graph)
             return .handled
         case "3":
-            state.lens = .churn
-            return .handled
-        case "4":
-            state.lens = .age
+            state.setViewMode(.strata)
             return .handled
         case "l", "L":
             state.cycleLens()

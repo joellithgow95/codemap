@@ -3,8 +3,12 @@ import CodeMapCore
 
 /// Immutable snapshot of application state rendered by `CityRealityView`.
 public struct CitySceneInput: Equatable, Sendable {
+    public var repositoryID: String
     public var model: CodeMapModel
     public var layout: CityLayout
+    public var graphLayout: GraphLayout?
+    public var strataLayout: StrataLayout?
+    public var viewMode: CodeMapViewMode
     public var commitIndex: Int
     public var lens: CodeMapLens
     public var focusPath: String
@@ -16,8 +20,12 @@ public struct CitySceneInput: Equatable, Sendable {
     public var frameSelectionTrigger: Int
 
     public init(
+        repositoryID: String = "",
         model: CodeMapModel,
         layout: CityLayout,
+        graphLayout: GraphLayout? = nil,
+        strataLayout: StrataLayout? = nil,
+        viewMode: CodeMapViewMode = .city,
         commitIndex: Int,
         lens: CodeMapLens,
         focusPath: String,
@@ -28,8 +36,14 @@ public struct CitySceneInput: Equatable, Sendable {
         cameraResetTrigger: Int = 0,
         frameSelectionTrigger: Int = 0
     ) {
+        self.repositoryID = repositoryID.isEmpty
+            ? "\(model.document.source ?? "local")|\(model.document.owner ?? "")|\(model.document.repo)"
+            : repositoryID
         self.model = model
         self.layout = layout
+        self.graphLayout = graphLayout
+        self.strataLayout = strataLayout
+        self.viewMode = viewMode
         self.commitIndex = commitIndex
         self.lens = lens
         self.focusPath = focusPath

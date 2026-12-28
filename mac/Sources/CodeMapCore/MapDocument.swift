@@ -64,6 +64,7 @@ public struct MapDocument: Codable, Sendable, Equatable {
 public struct PullRequestMetadata: Codable, Sendable, Equatable, Hashable {
     public var number: Int
     public var title: String
+    public var state: String?
     public var head: String?
     public var base: String?
     public var patches: [String: String]?
@@ -71,12 +72,14 @@ public struct PullRequestMetadata: Codable, Sendable, Equatable, Hashable {
     public init(
         number: Int,
         title: String,
+        state: String? = nil,
         head: String? = nil,
         base: String? = nil,
         patches: [String: String]? = nil
     ) {
         self.number = number
         self.title = title
+        self.state = state
         self.head = head
         self.base = base
         self.patches = patches

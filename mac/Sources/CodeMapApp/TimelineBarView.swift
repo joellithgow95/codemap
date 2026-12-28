@@ -39,37 +39,41 @@ struct TimelineBarView: View {
                 state.stepCommit(-1)
             }
 
+            let upperBound = state.maxTimelineIndex(for: model)
+
             JRLIconButton(
                 systemImage: "chevron.right",
                 help: "Next Commit (⌘])",
-                isDisabled: state.commitIndex >= model.commitCount
+                isDisabled: state.commitIndex >= upperBound
             ) {
                 state.stepCommit(1)
             }
 
             Slider(
                 value: Binding(
-                    get: { Double(state.commitIndex) },
+                    get: { Double(min(state.commitIndex, upperBound)) },
                     set: { newVal in
                         state.stopPlayback()
                         state.setCommitIndex(Int(newVal.rounded()))
                     }
                 ),
-                in: 0...Double(max(1, model.commitCount)),
+                in: 0...Double(max(1, upperBound)),
                 step: 1
             )
-            .disabled(model.commitCount == 0)
+            .disabled(model.commitCount == 0 || upperBound == 0)
             .tint(JRLColor.accent)
 
-            JRLSegmentedChipButton(
-                title: "WT",
-                isActive: state.isWorkingTree,
-                activeFill: JRLColor.accent3
-            ) {
-                state.stopPlayback()
-                state.setCommitIndex(model.commitCount)
+            if !state.isRemoteGitHubRepo {
+                JRLSegmentedChipButton(
+                    title: "WT",
+                    isActive: state.isWorkingTree,
+                    activeFill: JRLColor.accent3
+                ) {
+                    state.stopPlayback()
+                    state.setCommitIndex(model.commitCount)
+                }
+                .help("Jump to Working Tree")
             }
-            .help("Jump to Working Tree")
         }
     }
 
@@ -178,10 +182,21 @@ struct TimelineBarView: View {
 
             Spacer()
 
-            Text(verbatim: state.lens.hint)
+            Text(verbatim: legendFooterHint)
                 .font(.caption2)
                 .foregroundStyle(JRLColor.textMuted)
                 .lineLimit(1)
+        }
+    }
+
+    private var legendFooterHint: String {
+        switch state.viewMode {
+        case .city:
+            return state.lens.hint
+        case .graph:
+            return "node size = lines · edge brightens toward imported file"
+        case .strata:
+            return "slab height = lines changed · slab hue = commit"
         }
     }
 

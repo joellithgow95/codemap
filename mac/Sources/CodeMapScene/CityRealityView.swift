@@ -53,6 +53,7 @@ public struct CityRealityView: View {
                 if let hovered = controller.hoveredInfo {
                     HoverTooltipOverlay(
                         info: hovered,
+                        viewMode: input.viewMode,
                         scheme: input.scheme,
                         viewportSize: proxy.size
                     )
@@ -126,7 +127,13 @@ public struct CityRealityView: View {
                       fileIndex >= 0,
                       fileIndex < input.model.files.count
                 else { return }
-                onFocusFolder(input.model.files[fileIndex].dir)
+                let file = input.model.files[fileIndex]
+                if input.viewMode == .graph {
+                    onSelectFile(file.path)
+                    controller.frameFile(atIndex: fileIndex)
+                } else {
+                    onFocusFolder(file.dir)
+                }
             },
             onOrbit: { dx, dy in
                 controller.handleOrbit(deltaX: dx, deltaY: dy)
@@ -404,6 +411,7 @@ private struct ProjectedLabelsOverlay: View {
 
 private struct HoverTooltipOverlay: View {
     let info: HoveredTowerInfo
+    let viewMode: CodeMapViewMode
     let scheme: ResolvedScheme
     let viewportSize: CGSize
 
@@ -464,7 +472,11 @@ private struct HoverTooltipOverlay: View {
                 }
             }
 
-            Text(verbatim: "Click to inspect · Double-click to focus folder")
+            Text(
+                verbatim: viewMode == .graph
+                    ? "Click to inspect · Double-click to frame node"
+                    : "Click to inspect · Double-click to focus folder"
+            )
                 .font(.system(size: 9.5))
                 .foregroundStyle(muted)
         }

@@ -102,6 +102,250 @@ enum ProceduralMeshes {
         return (try? MeshResource.generate(from: [desc])) ?? MeshResource.generateBox(size: 0.01)
     }
 
+    /// Flat-shaded unit octahedron (radius 1) for Graph view nodes.
+    /// Per-face outward normals give crisp architectural facet contrast under studio lights.
+    static func makeUnitOctahedron() -> MeshResource {
+        let top = SIMD3<Float>(0, 1, 0)
+        let bottom = SIMD3<Float>(0, -1, 0)
+        let px = SIMD3<Float>(1, 0, 0)
+        let nx = SIMD3<Float>(-1, 0, 0)
+        let pz = SIMD3<Float>(0, 0, 1)
+        let nz = SIMD3<Float>(0, 0, -1)
+
+        let faces: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] = [
+            // Upper 4 faces (counter-clockwise outward)
+            (top, pz, px),
+            (top, px, nz),
+            (top, nz, nx),
+            (top, nx, pz),
+            // Lower 4 faces
+            (bottom, px, pz),
+            (bottom, nz, px),
+            (bottom, nx, nz),
+            (bottom, pz, nx),
+        ]
+
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+        positions.reserveCapacity(faces.count * 3)
+        normals.reserveCapacity(faces.count * 3)
+        indices.reserveCapacity(faces.count * 3)
+
+        for (a, b, c) in faces {
+            let base = UInt32(positions.count)
+            let n = simd_normalize(simd_cross(b - a, c - a))
+            positions.append(contentsOf: [a, b, c])
+            normals.append(contentsOf: [n, n, n])
+            indices.append(contentsOf: [base, base + 1, base + 2])
+        }
+
+        var desc = MeshDescriptor(name: "UnitArchitecturalOctahedron")
+        desc.positions = MeshBuffer(positions)
+        desc.normals = MeshBuffer(normals)
+        desc.primitives = .triangles(indices)
+        return (try? MeshResource.generate(from: [desc])) ?? MeshResource.generateSphere(radius: 1.0)
+    }
+
+    /// Shared 12-edge ink wireframe for a unit octahedron, slightly outset to prevent z-fighting.
+    static func makeUnitOctahedronEdgeFrame() -> MeshResource {
+        let s: Float = 1.012
+        let top = SIMD3<Float>(0, s, 0)
+        let bottom = SIMD3<Float>(0, -s, 0)
+        let px = SIMD3<Float>(s, 0, 0)
+        let nx = SIMD3<Float>(-s, 0, 0)
+        let pz = SIMD3<Float>(0, 0, s)
+        let nz = SIMD3<Float>(0, 0, -s)
+
+        let edges: [(SIMD3<Float>, SIMD3<Float>)] = [
+            (top, px), (top, nx), (top, pz), (top, nz),
+            (bottom, px), (bottom, nx), (bottom, pz), (bottom, nz),
+            (px, pz), (pz, nx), (nx, nz), (nz, px),
+        ]
+
+        return makeLineSegmentsMesh(segments: edges, radius: 0.022, name: "UnitOctahedronInkEdges")
+            ?? MeshResource.generateBox(size: 0.01)
+    }
+
+    /// Batches arbitrary 3D line segments into one lightweight 3-sided prism mesh.
+    /// Used for Graph view directional import edges and octahedron wireframes.
+    static func makeLineSegmentsMesh(
+        segments: [(start: SIMD3<Float>, end: SIMD3<Float>)],
+        radius: Float,
+        name: String = "BatchedLineSegments"
+    ) -> MeshResource? {
+        guard !segments.isEmpty else { return nil }
+        let sides = 3
+        let r = max(0.006, radius)
+
+        var positions: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+        positions.reserveCapacity(segments.count * sides * 2)
+        indices.reserveCapacity(segments.count * sides * 6)
+
+        let angles: [Float] = [0, 2.0 * .pi / 3.0, 4.0 * .pi / 3.0]
+        let cosA = angles.map { cos($0) }
+        let sinA = angles.map { sin($0) }
+
+        for (start, end) in segments {
+            let delta = end - start
+            let len = simd_length(delta)
+            guard len > 1e-4 else { continue }
+            let dir = delta / len
+            let refUp: SIMD3<Float> = abs(dir.y) > 0.92 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+            let sideA = simd_normalize(simd_cross(refUp, dir))
+            let sideB = simd_normalize(simd_cross(dir, sideA))
+
+            let base = UInt32(positions.count)
+            for k in 0..<sides {
+                let offset = (sideA * cosA[k] + sideB * sinA[k]) * r
+                positions.append(start + offset)
+            }
+            for k in 0..<sides {
+                let offset = (sideA * cosA[k] + sideB * sinA[k]) * r
+                positions.append(end + offset)
+            }
+
+            for k in 0..<sides {
+                let next = (k + 1) % sides
+                let a = base + UInt32(k)
+                let b = base + UInt32(next)
+                let c = base + UInt32(sides + next)
+                let d = base + UInt32(sides + k)
+                indices.append(contentsOf: [a, b, c, a, c, d])
+            }
+        }
+
+        guard !indices.isEmpty else { return nil }
+        var desc = MeshDescriptor(name: name)
+        desc.positions = MeshBuffer(positions)
+        desc.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [desc])
+    }
+
+    /// Batches multiple flat-shaded architectural boxes (with per-face normals) into a single MeshResource.
+    /// Used by Strata view to render thousands of commit slabs in a handful of draw calls.
+    static func makeBatchedBoxesMesh(
+        boxes: [(center: SIMD3<Float>, size: SIMD3<Float>)],
+        name: String = "BatchedStrataSlabs"
+    ) -> MeshResource? {
+        guard !boxes.isEmpty else { return nil }
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+        positions.reserveCapacity(boxes.count * 24)
+        normals.reserveCapacity(boxes.count * 24)
+        indices.reserveCapacity(boxes.count * 36)
+
+        for (center, size) in boxes {
+            let hx = size.x * 0.5
+            let hy = size.y * 0.5
+            let hz = size.z * 0.5
+            let x0 = center.x - hx, x1 = center.x + hx
+            let y0 = center.y - hy, y1 = center.y + hy
+            let z0 = center.z - hz, z1 = center.z + hz
+
+            let base = UInt32(positions.count)
+            positions.append(contentsOf: [
+                // Top (+Y)
+                SIMD3<Float>(x0, y1, z1), SIMD3<Float>(x1, y1, z1), SIMD3<Float>(x1, y1, z0), SIMD3<Float>(x0, y1, z0),
+                // Bottom (-Y)
+                SIMD3<Float>(x0, y0, z0), SIMD3<Float>(x1, y0, z0), SIMD3<Float>(x1, y0, z1), SIMD3<Float>(x0, y0, z1),
+                // Front (+Z)
+                SIMD3<Float>(x0, y0, z1), SIMD3<Float>(x1, y0, z1), SIMD3<Float>(x1, y1, z1), SIMD3<Float>(x0, y1, z1),
+                // Back (-Z)
+                SIMD3<Float>(x1, y0, z0), SIMD3<Float>(x0, y0, z0), SIMD3<Float>(x0, y1, z0), SIMD3<Float>(x1, y1, z0),
+                // Right (+X)
+                SIMD3<Float>(x1, y0, z1), SIMD3<Float>(x1, y0, z0), SIMD3<Float>(x1, y1, z0), SIMD3<Float>(x1, y1, z1),
+                // Left (-X)
+                SIMD3<Float>(x0, y0, z0), SIMD3<Float>(x0, y0, z1), SIMD3<Float>(x0, y1, z1), SIMD3<Float>(x0, y1, z0),
+            ])
+            normals.append(contentsOf: [
+                [ 0,  1,  0], [ 0,  1,  0], [ 0,  1,  0], [ 0,  1,  0],
+                [ 0, -1,  0], [ 0, -1,  0], [ 0, -1,  0], [ 0, -1,  0],
+                [ 0,  0,  1], [ 0,  0,  1], [ 0,  0,  1], [ 0,  0,  1],
+                [ 0,  0, -1], [ 0,  0, -1], [ 0,  0, -1], [ 0,  0, -1],
+                [ 1,  0,  0], [ 1,  0,  0], [ 1,  0,  0], [ 1,  0,  0],
+                [-1,  0,  0], [-1,  0,  0], [-1,  0,  0], [-1,  0,  0],
+            ])
+            for face in 0..<6 {
+                let fb = base + UInt32(face * 4)
+                indices.append(contentsOf: [fb, fb + 1, fb + 2, fb, fb + 2, fb + 3])
+            }
+        }
+
+        var desc = MeshDescriptor(name: name)
+        desc.positions = MeshBuffer(positions)
+        desc.normals = MeshBuffer(normals)
+        desc.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [desc])
+    }
+
+    /// Batches crisp 12-edge ink wireframes around multiple world-space boxes.
+    static func makeBatchedBoxEdgesMesh(
+        boxes: [(center: SIMD3<Float>, size: SIMD3<Float>)],
+        thickness: Float,
+        name: String = "BatchedBoxInkEdges"
+    ) -> MeshResource? {
+        guard !boxes.isEmpty else { return nil }
+        let t = max(0.014, thickness)
+        let pad = t * 0.35
+
+        var positions: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+        positions.reserveCapacity(boxes.count * 12 * 8)
+        indices.reserveCapacity(boxes.count * 12 * 36)
+
+        for (center, size) in boxes {
+            let hx = size.x * 0.5 + pad
+            let hy = size.y * 0.5 + pad * 0.5
+            let hz = size.z * 0.5 + pad
+            let x0 = center.x - hx, x1 = center.x + hx
+            let y0 = center.y - hy, y1 = center.y + hy
+            let z0 = center.z - hz, z1 = center.z + hz
+
+            // 4 vertical edges
+            for x in [x0, x1] {
+                for z in [z0, z1] {
+                    appendAxisBox(
+                        center: SIMD3<Float>(x, center.y, z),
+                        size: SIMD3<Float>(t, hy * 2 + t, t),
+                        positions: &positions,
+                        indices: &indices
+                    )
+                }
+            }
+            // 4 X edges
+            for y in [y0, y1] {
+                for z in [z0, z1] {
+                    appendAxisBox(
+                        center: SIMD3<Float>(center.x, y, z),
+                        size: SIMD3<Float>(hx * 2 + t, t, t),
+                        positions: &positions,
+                        indices: &indices
+                    )
+                }
+            }
+            // 4 Z edges
+            for y in [y0, y1] {
+                for x in [x0, x1] {
+                    appendAxisBox(
+                        center: SIMD3<Float>(x, y, center.z),
+                        size: SIMD3<Float>(t, t, hz * 2 + t),
+                        positions: &positions,
+                        indices: &indices
+                    )
+                }
+            }
+        }
+
+        guard !indices.isEmpty else { return nil }
+        var desc = MeshDescriptor(name: name)
+        desc.positions = MeshBuffer(positions)
+        desc.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [desc])
+    }
+
     /// Batched drafting paper / blueprint floor grid (major & minor lines on XZ plane).
     static func makeDraftingGrid(citySize: Float) -> (major: MeshResource, minor: MeshResource) {
         let span = max(48.0, citySize * 3.0)

@@ -67,8 +67,11 @@ struct FolderTreeSidebar: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer()
-                JRLIconButton(systemImage: "folder", help: "Open Repository (⌘O)") {
+                JRLIconButton(systemImage: "folder", help: "Open Local Repository (⌘O)") {
                     state.presentOpenPanel()
+                }
+                JRLIconButton(systemImage: "globe", help: "Open GitHub Repo or PR (⇧⌘O)") {
+                    state.presentGitHubSheet(prefillCurrentRepo: state.isRemoteGitHubRepo)
                 }
                 JRLIconButton(systemImage: "arrow.clockwise", help: "Rescan Repository (⌘R)") {
                     state.rescanCurrentRepository()
@@ -91,9 +94,75 @@ struct FolderTreeSidebar: View {
                             .foregroundStyle(JRLColor.textMuted)
                     }
                     Spacer()
-                    Text(verbatim: "\(doc.files.count) files")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(JRLColor.textMuted)
+                    if state.repoURL != nil {
+                        Button {
+                            state.toggleLiveWatching()
+                        } label: {
+                            HStack(spacing: 4) {
+                                if state.isBackgroundRescanning {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Circle()
+                                        .fill(state.isLiveWatching ? JRLColor.accent2 : JRLColor.textMuted.opacity(0.45))
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text(verbatim: state.isLiveWatching ? "LIVE" : "PAUSED")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(state.isLiveWatching ? JRLColor.focus : JRLColor.textMuted)
+                            }
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(state.isLiveWatching ? "Live repo watching active (click to pause)" : "Live repo watching paused (click to resume)")
+                    } else {
+                        Text(verbatim: "\(doc.files.count) files")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(JRLColor.textMuted)
+                    }
+                }
+
+                if let pull = doc.pull {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.pull")
+                            .font(.caption2)
+                            .foregroundStyle(JRLColor.accentText)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: pull.title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(JRLColor.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if let head = pull.head, let base = pull.base {
+                                Text(verbatim: "\(head) → \(base)")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(JRLColor.textMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        Spacer()
+                        Button("PRs") {
+                            state.presentGitHubSheet(prefillCurrentRepo: true)
+                            state.fetchOpenPulls(for: state.githubSpecInput)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(JRLColor.accentText)
+                        .help("Switch to another open pull request")
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                            .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                    )
                 }
             }
         }
@@ -554,10 +623,18 @@ private struct GuideListRow: View {
                         isActive ? JRLColor.onAccent : (entry.isValid ? JRLColor.accentText : JRLColor.danger)
                     )
 
-                Text(verbatim: entry.title)
-                    .font(.caption.weight(isActive ? .bold : .medium))
-                    .foregroundStyle(isActive ? JRLColor.onAccent : JRLColor.text)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: entry.title)
+                        .font(.caption.weight(isActive ? .bold : .medium))
+                        .foregroundStyle(isActive ? JRLColor.onAccent : JRLColor.text)
+                        .lineLimit(1)
+                    if entry.isPRComment, let author = entry.author {
+                        Text(verbatim: "PR comment · @\(author)")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(isActive ? JRLColor.onAccent.opacity(0.85) : JRLColor.textMuted)
+                            .lineLimit(1)
+                    }
+                }
 
                 Spacer()
 

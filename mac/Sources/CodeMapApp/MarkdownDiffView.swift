@@ -5,6 +5,9 @@ struct MarkdownDiffView: View {
     let text: String
     let patch: String?
     let commitLabel: String?
+    var canTogglePRScope: Bool = false
+    var isWholePRScope: Bool = false
+    var onTogglePRScope: (() -> Void)? = nil
     @State private var showDiffCallout = true
 
     var body: some View {
@@ -32,23 +35,38 @@ struct MarkdownDiffView: View {
             .filter { $0.hasPrefix("+") || $0.hasPrefix("-") || $0.hasPrefix("@@") }
 
         return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                showDiffCallout.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: showDiffCallout ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.bold))
-                    Text(verbatim: commitLabel.map { "DIFF IN \($0)" } ?? "DIFF IN SELECTED COMMIT")
-                        .font(.system(.caption2, design: .monospaced).weight(.bold))
-                        .tracking(0.8)
-                        .foregroundStyle(JRLColor.accentText)
-                    Spacer()
-                    Text(verbatim: "\(diffLines.count) lines")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(JRLColor.textMuted)
+            HStack(spacing: 6) {
+                Button {
+                    showDiffCallout.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showDiffCallout ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.bold))
+                        Text(verbatim: commitLabel ?? "DIFF IN SELECTED COMMIT")
+                            .font(.system(.caption2, design: .monospaced).weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(JRLColor.accentText)
+                    }
                 }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if canTogglePRScope, let onTogglePRScope {
+                    JRLSegmentedChipButton(
+                        title: isWholePRScope ? "Whole PR" : "This Commit",
+                        isActive: true,
+                        activeFill: isWholePRScope ? JRLColor.accent2 : JRLColor.accent3
+                    ) {
+                        onTogglePRScope()
+                    }
+                    .help("Switch between whole-PR markdown diff and selected commit diff")
+                }
+
+                Text(verbatim: "\(diffLines.count) lines")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(JRLColor.textMuted)
             }
-            .buttonStyle(.plain)
 
             if showDiffCallout {
                 VStack(alignment: .leading, spacing: 1) {

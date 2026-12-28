@@ -156,14 +156,29 @@ struct InspectorPanelView: View {
     private func tabContent(model: CodeMapModel, file: ModelFile) -> some View {
         switch state.inspectorTab {
         case .read:
-            if let text = file.cur?.text {
+            if state.remoteLoadingPaths.contains(file.path) {
+                loadingRemoteContent
+            } else if let text = file.cur?.text {
+                let prPatch = model.document.pull?.patches?[file.path]
                 let commitEvent = !state.isWorkingTree
                     ? file.events.first(where: { $0.commit == state.commitIndex })
                     : nil
+                let commitPatch = commitEvent?.patch.patch
+                let useWholePR = prPatch != nil && (state.markdownDiffScope == .wholePR || commitPatch == nil)
+                let activePatch = useWholePR ? prPatch : commitPatch
+                let diffLabel: String? = useWholePR
+                    ? model.document.pull.map { "WHOLE PR #\($0.number) DIFF" }
+                    : state.currentCommit.map { "DIFF IN \($0.short)" }
+
                 MarkdownDiffView(
                     text: text,
-                    patch: commitEvent?.patch.patch,
-                    commitLabel: state.currentCommit?.short
+                    patch: activePatch,
+                    commitLabel: diffLabel,
+                    canTogglePRScope: prPatch != nil && commitPatch != nil,
+                    isWholePRScope: useWholePR,
+                    onTogglePRScope: {
+                        state.markdownDiffScope = useWholePR ? .selectedCommit : .wholePR
+                    }
                 )
             } else {
                 emptyContent("Markdown content unavailable for this file.")
@@ -187,7 +202,9 @@ struct InspectorPanelView: View {
 
     @ViewBuilder
     private func codeTabView(model: CodeMapModel, file: ModelFile) -> some View {
-        if file.binary {
+        if state.remoteLoadingPaths.contains(file.path) {
+            loadingRemoteContent
+        } else if file.binary {
             emptyContent("Binary file (\(file.cur?.bytes ?? 0) bytes) — source preview unavailable.")
         } else if file.cur?.text == nil {
             emptyContent(
@@ -624,6 +641,18 @@ struct InspectorPanelView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private var loadingRemoteContent: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text(verbatim: "Loading file from GitHub…")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(JRLColor.textMuted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(JRLColor.bg)
     }
 
     private func emptyContent(_ message: String) -> some View {

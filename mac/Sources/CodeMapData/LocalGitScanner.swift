@@ -5,13 +5,23 @@ public struct LoadedGuideFile: Sendable, Equatable, Hashable, Identifiable {
     public let name: String
     public let path: String
     public let rawYAML: String
+    public let author: String?
+    public let isPRComment: Bool
 
     public var id: String { path }
 
-    public init(name: String, path: String, rawYAML: String) {
+    public init(
+        name: String,
+        path: String,
+        rawYAML: String,
+        author: String? = nil,
+        isPRComment: Bool = false
+    ) {
         self.name = name
         self.path = path
         self.rawYAML = rawYAML
+        self.author = author
+        self.isPRComment = isPRComment
     }
 }
 

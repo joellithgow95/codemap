@@ -68,6 +68,9 @@ private struct RootContentView: View {
         } message: {
             Text(verbatim: state.errorMessage ?? "")
         }
+        .sheet(isPresented: $state.isGitHubSheetPresented) {
+            GitHubOpenSheet(state: state)
+        }
     }
 
     /// Window-wide Esc / Backspace navigation matching the web app:
@@ -144,6 +147,11 @@ private struct CodeMapCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: .command)
 
+            Button("Open GitHub Repository or PR…") {
+                state.presentGitHubSheet(prefillCurrentRepo: state.isRemoteGitHubRepo)
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+
             Button("Open Bundled Demo") {
                 state.openBundledDemo()
             }
@@ -165,18 +173,32 @@ private struct CodeMapCommands: Commands {
         }
 
         CommandMenu("View") {
-            Section("Lens") {
-                Button("Change Lens") { state.lens = .change }
+            Section("View Mode") {
+                Button("City View") { state.setViewMode(.city) }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(state.model == nil)
-                Button("Language Lens") { state.lens = .language }
+                Button("Graph View") { state.setViewMode(.graph) }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(state.model == nil)
-                Button("Churn Lens") { state.lens = .churn }
+                Button("Strata View") { state.setViewMode(.strata) }
                     .keyboardShortcut("3", modifiers: .command)
                     .disabled(state.model == nil)
+            }
+
+            Divider()
+
+            Section("Lens") {
+                Button("Change Lens") { state.lens = .change }
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+                    .disabled(state.model == nil)
+                Button("Language Lens") { state.lens = .language }
+                    .keyboardShortcut("2", modifiers: [.command, .option])
+                    .disabled(state.model == nil)
+                Button("Churn Lens") { state.lens = .churn }
+                    .keyboardShortcut("3", modifiers: [.command, .option])
+                    .disabled(state.model == nil)
                 Button("Age Lens") { state.lens = .age }
-                    .keyboardShortcut("4", modifiers: .command)
+                    .keyboardShortcut("4", modifiers: [.command, .option])
                     .disabled(state.model == nil)
                 Button("Cycle Lens") { state.cycleLens() }
                     .keyboardShortcut("l", modifiers: .command)

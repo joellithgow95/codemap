@@ -4,6 +4,9 @@ public enum Parse: Sendable {
     public static let maxTextBytes = 256 * 1024
     public static let maxDataBytes = 64 * 1024
     public static let maxPatchLines = 150
+    public static let maxTreeFiles = 4000
+    public static let remoteMaxTextBytes = 150_000
+    public static let remoteMaxDataBytes = 20_000
 
     private static let extensionLanguages: [String: String] = [
         "py": "python",
@@ -84,6 +87,21 @@ public enum Parse: Sendable {
 
     public static func byteLimit(for path: String) -> Int {
         isDataExtension(path: path) ? maxDataBytes : maxTextBytes
+    }
+
+    public static func isMarkdownPath(_ path: String) -> Bool {
+        let ext = fileExtension(of: path)
+        return ext == "md" || ext == "markdown"
+    }
+
+    public static func parsesSymbols(lang: String) -> Bool {
+        lang == "python" || lang == "swift" || scriptLanguages.contains(lang)
+    }
+
+    public static func wantsRemoteText(path: String, size: Int) -> Bool {
+        if isBinaryExtension(path: path) { return false }
+        let limit = isDataExtension(path: path) ? remoteMaxDataBytes : remoteMaxTextBytes
+        return size <= limit
     }
 
     public static func countLines(_ text: String) -> Int {

@@ -62,6 +62,31 @@ public struct GraphEdge: Sendable, Equatable, Hashable {
     }
 }
 
+public struct GraphBounds: Sendable, Equatable {
+    public let minX: Float
+    public let maxX: Float
+    public let minY: Float
+    public let maxY: Float
+    public let minZ: Float
+    public let maxZ: Float
+
+    public var centerX: Float { (minX + maxX) * 0.5 }
+    public var centerY: Float { (minY + maxY) * 0.5 }
+    public var centerZ: Float { (minZ + maxZ) * 0.5 }
+    public var halfWidth: Float { max(2.0, (maxX - minX) * 0.5) }
+    public var halfHeight: Float { max(2.0, (maxY - minY) * 0.5) }
+    public var halfDepth: Float { max(2.0, (maxZ - minZ) * 0.5) }
+
+    public init(minX: Float, maxX: Float, minY: Float, maxY: Float, minZ: Float, maxZ: Float) {
+        self.minX = minX
+        self.maxX = maxX
+        self.minY = minY
+        self.maxY = maxY
+        self.minZ = minZ
+        self.maxZ = maxZ
+    }
+}
+
 public struct GraphLayout: Sendable, Equatable {
     public let positions: [GraphNodePosition]
     public let edges: [GraphEdge]
@@ -69,6 +94,43 @@ public struct GraphLayout: Sendable, Equatable {
     public init(positions: [GraphNodePosition], edges: [GraphEdge]) {
         self.positions = positions
         self.edges = edges
+    }
+
+    public func position(forFileIndex index: Int) -> GraphNodePosition? {
+        guard index >= 0, index < positions.count else { return nil }
+        return positions[index]
+    }
+
+    public func bounds(forFileIndices indices: [Int]? = nil, padding: Float = 2.0) -> GraphBounds {
+        let targets: [GraphNodePosition]
+        if let indices, !indices.isEmpty {
+            let filtered = indices.compactMap { position(forFileIndex: $0) }
+            targets = filtered.isEmpty ? positions : filtered
+        } else {
+            targets = positions
+        }
+        guard let first = targets.first else {
+            return GraphBounds(minX: -6, maxX: 6, minY: 6, maxY: 18, minZ: -6, maxZ: 6)
+        }
+        var minX = first.x, maxX = first.x
+        var minY = first.y, maxY = first.y
+        var minZ = first.z, maxZ = first.z
+        for p in targets {
+            if p.x < minX { minX = p.x }
+            if p.x > maxX { maxX = p.x }
+            if p.y < minY { minY = p.y }
+            if p.y > maxY { maxY = p.y }
+            if p.z < minZ { minZ = p.z }
+            if p.z > maxZ { maxZ = p.z }
+        }
+        return GraphBounds(
+            minX: minX - padding,
+            maxX: maxX + padding,
+            minY: minY - padding,
+            maxY: maxY + padding,
+            minZ: minZ - padding,
+            maxZ: maxZ + padding
+        )
     }
 }
 

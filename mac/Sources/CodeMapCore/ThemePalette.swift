@@ -240,6 +240,21 @@ public enum ThemePalette: Sendable {
         ]
     )
 
+    /// Canonical Strata commit progression palette (`COMMIT_STOPS` in `web/src/main.js`).
+    public static let commitStops: [RGBColor] = [
+        RGBColor(hex: 0x4ECDC4),
+        RGBColor(hex: 0x5C9CE6),
+        RGBColor(hex: 0xFFE66D),
+        RGBColor(hex: 0xF28F52),
+        RGBColor(hex: 0xFF6B6B),
+    ]
+
+    public static func commitColor(index: Int, commitCount: Int) -> RGBColor {
+        let denom = Float(max(1, commitCount - 1))
+        let t = Float(max(0, index)) / denom
+        return RGBColor.sampleStops(t: t, stops: commitStops)
+    }
+
     public static func palette(for scheme: ResolvedScheme) -> ScenePalette {
         switch scheme {
         case .light: return light

@@ -36,6 +36,7 @@ struct WelcomeView: View {
             VStack(alignment: .leading, spacing: 20) {
                 headerSection
                 actionsSection
+                githubSection
                 dropZoneSection
                 if let error = state.errorMessage {
                     errorBanner(error)
@@ -71,7 +72,7 @@ struct WelcomeView: View {
                 .font(.system(size: 32, weight: .bold))
                 .foregroundStyle(JRLColor.text)
 
-            Text(verbatim: "3D architectural maquette of any local git repository")
+            Text(verbatim: "3D architectural maquette of any local git checkout or GitHub repo/PR")
                 .font(.body)
                 .foregroundStyle(JRLColor.textMuted)
         }
@@ -128,6 +129,63 @@ struct WelcomeView: View {
             .buttonStyle(JRLAction(fill: JRLColor.accent2))
 
             Spacer()
+        }
+    }
+
+    private var githubSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(verbatim: "OPEN FROM GITHUB")
+                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                    .tracking(1.2)
+                    .foregroundStyle(JRLColor.accentText)
+
+                if state.githubAuthSource != .none {
+                    JRLBadge(
+                        text: state.githubAuthSource == .keychain ? "KEYCHAIN" : "GH CLI",
+                        fill: JRLColor.accent2,
+                        foreground: JRLColor.onAccent,
+                        border: JRLColor.border
+                    )
+                }
+
+                Spacer()
+
+                Button {
+                    state.presentGitHubSheet()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.pull")
+                            .font(.caption2)
+                        Text(verbatim: "PRs & Auth…")
+                            .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    }
+                    .foregroundStyle(JRLColor.accentText)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                TextField("owner/name, owner/name#123, or github.com URL", text: $state.githubSpecInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(.callout, design: .monospaced))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                            .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                    )
+                    .onSubmit {
+                        state.openGitHubRepository()
+                    }
+
+                Button("Open") {
+                    state.openGitHubRepository()
+                }
+                .buttonStyle(JRLAction(fill: JRLColor.accent3))
+                .disabled(state.githubSpecInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
     }
 

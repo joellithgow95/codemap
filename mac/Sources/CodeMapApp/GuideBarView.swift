@@ -18,9 +18,10 @@ struct GuideBarView: View {
             VStack(alignment: .leading, spacing: 10) {
                 // Header
                 HStack(spacing: 8) {
+                    let isPRGuide = state.activeGuideEntry?.isPRComment == true
                     JRLBadge(
-                        text: "GUIDE",
-                        fill: JRLColor.accent,
+                        text: isPRGuide ? "PR GUIDE" : "GUIDE",
+                        fill: isPRGuide ? JRLColor.accent2 : JRLColor.accent,
                         foreground: JRLColor.onAccent,
                         border: JRLColor.border
                     )
@@ -28,6 +29,12 @@ struct GuideBarView: View {
                         .font(.system(.caption, design: .monospaced).weight(.semibold))
                         .foregroundStyle(JRLColor.textMuted)
                         .lineLimit(1)
+                    if isPRGuide, let author = state.activeGuideEntry?.author {
+                        Text(verbatim: "by @\(author)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(JRLColor.accentText)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     Text(verbatim: "Step \(state.activeStepIndex + 1) / \(total)")
                         .font(.system(.caption, design: .monospaced).weight(.bold))

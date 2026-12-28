@@ -4,7 +4,7 @@ import RealityKit
 import simd
 import CodeMapCore
 
-/// A 2D screen-space label projected from a 3D district or tower anchor.
+/// A 2D screen-space label projected from a 3D district, tower, graph node, or strata column anchor.
 struct ProjectedSceneLabel: Identifiable, Equatable {
     enum Kind: Equatable {
         case district(path: String, isFocused: Bool, depth: Int)
@@ -18,7 +18,7 @@ struct ProjectedSceneLabel: Identifiable, Equatable {
     let kind: Kind
 }
 
-/// Live hover state for a tower under the pointer.
+/// Live hover state for a tower, graph node, or strata column under the pointer.
 struct HoveredTowerInfo: Equatable {
     let fileIndex: Int
     let path: String
@@ -30,11 +30,12 @@ struct HoveredTowerInfo: Equatable {
 }
 
 /// Manages the RealityKit entity graph, incremental visual updates, studio lighting,
-/// selection pins/arcs, camera rig, and 2D projected label overlay for `CityRealityView`.
+/// City/Graph/Strata renderers, selection pins/arcs, camera rig, and 2D projected labels.
 @MainActor
 @Observable
 final class CitySceneController {
     private static let largeRepoEdgeThreshold = 1200
+    private static let maxStrataQuietEdgeSlabs = 1500
     private static let ghostOpacity: Float = 0.18
     private static let spotlightDimOpacity: Float = 0.28
 
@@ -59,6 +60,16 @@ final class CitySceneController {
     private var focusedDistrictEntity: ModelEntity?
 
     private let towersRoot = Entity()
+
+    private let graphRoot = Entity()
+    private let graphNodesRoot = Entity()
+    private let graphEdgesRoot = Entity()
+
+    private let strataRoot = Entity()
+    private let strataSlabsRoot = Entity()
+    private let strataEdgesRoot = Entity()
+    private var strataHoverEntity: ModelEntity?
+
     private let selectionRoot = Entity()
     private var beamEntity: ModelEntity?
     private var outgoingArcsEntity: ModelEntity?
@@ -67,10 +78,12 @@ final class CitySceneController {
     // Shared static unit geometry + material cache
     private let unitBoxMesh: MeshResource
     private let unitEdgeMesh: MeshResource
+    private let unitOctahedronMesh: MeshResource
+    private let unitOctahedronEdgeMesh: MeshResource
     private let selectionBeamMesh: MeshResource
     private let materials = SceneMaterialCache()
 
-    // Per-file tower slots
+    // Per-file tower slots (City view)
     private struct TowerSlot {
         let fileIndex: Int
         let container: Entity
@@ -86,11 +99,45 @@ final class CitySceneController {
         var normalEdgeVisible: Bool
     }
 
-    private var towerSlots: [TowerSlot] = []
+    // Per-file node slots (Graph view)
+    private struct GraphNodeSlot {
+        let fileIndex: Int
+        let container: Entity
+        let fillEntity: ModelEntity
+        var edgeEntity: ModelEntity?
+        var worldPos: SIMD3<Float>
+        var radius: Float
+        var exists: Bool
+        var lit: Bool
+        var ghost: Bool
+        var normalEdgeColor: CodeMapCore.RGBColor
+        var normalEdgeOpacity: Float
+        var normalEdgeVisible: Bool
+    }
 
-    // Change tracking to keep updates incremental
+    // Per-file column bounds (Strata view)
+    private struct StrataColumnSlot {
+        let fileIndex: Int
+        var worldCenter: SIMD3<Float>
+        var footprintW: Float
+        var footprintD: Float
+        var renderedHeight: Float
+        var exists: Bool
+    }
+
+    private var towerSlots: [TowerSlot] = []
+    private var graphSlots: [GraphNodeSlot] = []
+    private var strataSlots: [StrataColumnSlot] = []
+    private var graphNodesBuilt = false
+
+    // Cached layouts when not precomputed in CitySceneInput
+    private var cachedGraphLayout: GraphLayout?
+    private var cachedStrataLayout: StrataLayout?
+
+    // Change tracking to keep updates incremental and preserve camera on live rescans
     private var lastInput: CitySceneInput?
-    private var builtRepoKey: String?
+    private var builtRepoIdentity: String?
+    private var builtGeometryKey: String?
     private var builtFileCount: Int = -1
     private var builtCitySize: Float = -1
     private var currentFocusLayout: FocusLayout?
@@ -105,6 +152,8 @@ final class CitySceneController {
     init() {
         self.unitBoxMesh = ProceduralMeshes.makeUnitBox()
         self.unitEdgeMesh = ProceduralMeshes.makeUnitBoxEdgeFrame()
+        self.unitOctahedronMesh = ProceduralMeshes.makeUnitOctahedron()
+        self.unitOctahedronEdgeMesh = ProceduralMeshes.makeUnitOctahedronEdgeFrame()
         self.selectionBeamMesh = ProceduralMeshes.makeSelectionBeam()
 
         rootEntity.name = "CodeMapSceneRoot"
@@ -112,13 +161,34 @@ final class CitySceneController {
         floorRoot.name = "DraftingFloor"
         districtsRoot.name = "DistrictBorders"
         towersRoot.name = "CityTowers"
+        graphRoot.name = "ImportGraph"
+        graphNodesRoot.name = "GraphNodes"
+        graphEdgesRoot.name = "GraphEdges"
+        strataRoot.name = "CommitStrata"
+        strataSlabsRoot.name = "StrataSlabs"
+        strataEdgesRoot.name = "StrataEdges"
         selectionRoot.name = "SelectionOverlay"
+
+        graphRoot.addChild(graphNodesRoot)
+        graphRoot.addChild(graphEdgesRoot)
+        graphRoot.isEnabled = false
+
+        strataRoot.addChild(strataSlabsRoot)
+        strataRoot.addChild(strataEdgesRoot)
+        let hoverBox = ModelEntity(mesh: unitEdgeMesh, materials: [])
+        hoverBox.name = "StrataHoverOutline"
+        hoverBox.isEnabled = false
+        strataRoot.addChild(hoverBox)
+        strataHoverEntity = hoverBox
+        strataRoot.isEnabled = false
 
         rootEntity.addChild(cameraEntity)
         rootEntity.addChild(lightsRoot)
         rootEntity.addChild(floorRoot)
         rootEntity.addChild(districtsRoot)
         rootEntity.addChild(towersRoot)
+        rootEntity.addChild(graphRoot)
+        rootEntity.addChild(strataRoot)
         rootEntity.addChild(selectionRoot)
 
         setupStudioLights()
@@ -162,6 +232,14 @@ final class CitySceneController {
         refreshProjectedLabels()
     }
 
+    func frameFile(atIndex fileIndex: Int) {
+        guard let input = lastInput,
+              fileIndex >= 0,
+              fileIndex < input.model.files.count
+        else { return }
+        frameSingleFile(fileIndex: fileIndex, input: input)
+    }
+
     func resolveFileIndex(from entity: Entity) -> Int? {
         var current: Entity? = entity
         while let node = current {
@@ -175,13 +253,70 @@ final class CitySceneController {
         return nil
     }
 
-    /// Analytical ray-AABB picking against all visible tower boxes.
-    /// Deterministic across macOS `.virtual` cameras and fast even on multi-thousand-file repos.
+    /// Analytical ray picking across City towers (AABB), Graph nodes (sphere), and Strata columns (AABB).
     func hitTestFileIndex(at screenPoint: CGPoint) -> Int? {
-        guard let ray = cameraRig.ray(at: screenPoint, viewportSize: viewportSize) else {
+        guard let input = lastInput,
+              let ray = cameraRig.ray(at: screenPoint, viewportSize: viewportSize)
+        else {
             return nil
         }
 
+        switch input.viewMode {
+        case .city:
+            return hitTestAABBs(
+                ray: ray,
+                items: towerSlots.lazy.filter { $0.exists && $0.renderedHeight > 0.01 }.map { slot in
+                    (
+                        fileIndex: slot.fileIndex,
+                        center: slot.worldCenter,
+                        w: slot.footprintW,
+                        d: slot.footprintD,
+                        h: slot.renderedHeight
+                    )
+                }
+            )
+
+        case .strata:
+            return hitTestAABBs(
+                ray: ray,
+                items: strataSlots.lazy.filter { $0.exists && $0.renderedHeight > 0.01 }.map { slot in
+                    (
+                        fileIndex: slot.fileIndex,
+                        center: slot.worldCenter,
+                        w: slot.footprintW,
+                        d: slot.footprintD,
+                        h: slot.renderedHeight
+                    )
+                }
+            )
+
+        case .graph:
+            var bestIndex: Int?
+            var bestT: Float = .greatestFiniteMagnitude
+            for slot in graphSlots where slot.exists && slot.radius > 0.01 {
+                let oc = ray.origin - slot.worldPos
+                let r = slot.radius * 1.18
+                let b = simd_dot(oc, ray.direction)
+                let c = simd_dot(oc, oc) - r * r
+                let disc = b * b - c
+                guard disc >= 0 else { continue }
+                let sqrtD = sqrt(disc)
+                var hitT = -b - sqrtD
+                if hitT < 0 { hitT = -b + sqrtD }
+                guard hitT >= 0 else { continue }
+                if hitT < bestT {
+                    bestT = hitT
+                    bestIndex = slot.fileIndex
+                }
+            }
+            return bestIndex
+        }
+    }
+
+    private func hitTestAABBs<S: Sequence>(
+        ray: (origin: SIMD3<Float>, direction: SIMD3<Float>),
+        items: S
+    ) -> Int? where S.Element == (fileIndex: Int, center: SIMD3<Float>, w: Float, d: Float, h: Float) {
         let invDir = SIMD3<Float>(
             abs(ray.direction.x) > 1e-7 ? 1.0 / ray.direction.x : .greatestFiniteMagnitude,
             abs(ray.direction.y) > 1e-7 ? 1.0 / ray.direction.y : .greatestFiniteMagnitude,
@@ -191,11 +326,11 @@ final class CitySceneController {
         var bestIndex: Int?
         var bestT: Float = .greatestFiniteMagnitude
 
-        for slot in towerSlots where slot.exists && slot.renderedHeight > 0.01 {
-            let halfW = slot.footprintW * 0.5
-            let halfD = slot.footprintD * 0.5
-            let boxMin = SIMD3<Float>(slot.worldCenter.x - halfW, 0.0, slot.worldCenter.z - halfD)
-            let boxMax = SIMD3<Float>(slot.worldCenter.x + halfW, slot.renderedHeight, slot.worldCenter.z + halfD)
+        for item in items {
+            let halfW = item.w * 0.5
+            let halfD = item.d * 0.5
+            let boxMin = SIMD3<Float>(item.center.x - halfW, 0.0, item.center.z - halfD)
+            let boxMax = SIMD3<Float>(item.center.x + halfW, item.h, item.center.z + halfD)
 
             let t1 = (boxMin - ray.origin) * invDir
             let t2 = (boxMax - ray.origin) * invDir
@@ -209,10 +344,9 @@ final class CitySceneController {
             let hitT = tNear >= 0.0 ? tNear : tFar
             if hitT < bestT {
                 bestT = hitT
-                bestIndex = slot.fileIndex
+                bestIndex = item.fileIndex
             }
         }
-
         return bestIndex
     }
 
@@ -235,7 +369,7 @@ final class CitySceneController {
         if hoveredFileIndex != hitIndex {
             restoreHoveredEdge()
             hoveredFileIndex = hitIndex
-            applyHoverEdge(forFileIndex: hitIndex, scheme: input.scheme)
+            applyHoverEdge(forFileIndex: hitIndex, viewMode: input.viewMode, scheme: input.scheme)
         }
 
         let file = input.model.files[hitIndex]
@@ -263,45 +397,127 @@ final class CitySceneController {
         }
     }
 
-    private func applyHoverEdge(forFileIndex fileIndex: Int, scheme: ResolvedScheme) {
-        guard let slotIdx = slotIndex(forFileIndex: fileIndex) else { return }
+    private func applyHoverEdge(forFileIndex fileIndex: Int, viewMode: CodeMapViewMode, scheme: ResolvedScheme) {
         let palette = ThemePalette.palette(for: scheme)
-        let edgeEntity: ModelEntity
-        if let existing = towerSlots[slotIdx].edgeEntity {
-            edgeEntity = existing
-            edgeEntity.isEnabled = true
-        } else {
-            let created = ModelEntity(mesh: unitEdgeMesh, materials: [])
-            created.name = "edge:\(fileIndex)"
-            towerSlots[slotIdx].container.addChild(created)
-            towerSlots[slotIdx].edgeEntity = created
-            edgeEntity = created
+        switch viewMode {
+        case .city:
+            guard let slotIdx = towerSlotIndex(forFileIndex: fileIndex) else { return }
+            let edgeEntity: ModelEntity
+            if let existing = towerSlots[slotIdx].edgeEntity {
+                edgeEntity = existing
+                edgeEntity.isEnabled = true
+            } else {
+                let created = ModelEntity(mesh: unitEdgeMesh, materials: [])
+                created.name = "edge:\(fileIndex)"
+                towerSlots[slotIdx].container.addChild(created)
+                towerSlots[slotIdx].edgeEntity = created
+                edgeEntity = created
+            }
+            edgeEntity.model?.materials = [
+                materials.unlit(color: palette.beam, opacity: 1.0, doubleSided: false)
+            ]
+
+        case .graph:
+            guard let slotIdx = graphSlotIndex(forFileIndex: fileIndex) else { return }
+            let edgeEntity: ModelEntity
+            if let existing = graphSlots[slotIdx].edgeEntity {
+                edgeEntity = existing
+                edgeEntity.isEnabled = true
+            } else {
+                let created = ModelEntity(mesh: unitOctahedronEdgeMesh, materials: [])
+                created.name = "gedge:\(fileIndex)"
+                graphSlots[slotIdx].container.addChild(created)
+                graphSlots[slotIdx].edgeEntity = created
+                edgeEntity = created
+            }
+            edgeEntity.model?.materials = [
+                materials.unlit(color: palette.beam, opacity: 1.0, doubleSided: false)
+            ]
+
+        case .strata:
+            guard let slot = strataSlot(forFileIndex: fileIndex), slot.exists, slot.renderedHeight > 0.01 else {
+                strataHoverEntity?.isEnabled = false
+                return
+            }
+            strataHoverEntity?.position = SIMD3<Float>(slot.worldCenter.x, 0, slot.worldCenter.z)
+            strataHoverEntity?.scale = SIMD3<Float>(slot.footprintW * 1.04, slot.renderedHeight, slot.footprintD * 1.04)
+            strataHoverEntity?.model?.materials = [
+                materials.unlit(color: palette.beam, opacity: 1.0, doubleSided: false)
+            ]
+            strataHoverEntity?.isEnabled = true
         }
-        edgeEntity.model?.materials = [
-            materials.unlit(color: palette.beam, opacity: 1.0, doubleSided: false)
-        ]
     }
 
     private func restoreHoveredEdge() {
-        guard let fileIndex = hoveredFileIndex,
-              let slotIdx = slotIndex(forFileIndex: fileIndex)
-        else { return }
-        let slot = towerSlots[slotIdx]
-        if slot.normalEdgeVisible {
-            slot.edgeEntity?.isEnabled = true
-            slot.edgeEntity?.model?.materials = [
-                materials.unlit(color: slot.normalEdgeColor, opacity: slot.normalEdgeOpacity, doubleSided: false)
-            ]
-        } else {
-            slot.edgeEntity?.isEnabled = false
+        strataHoverEntity?.isEnabled = false
+        guard let fileIndex = hoveredFileIndex else { return }
+        if let slotIdx = towerSlotIndex(forFileIndex: fileIndex) {
+            let slot = towerSlots[slotIdx]
+            if slot.normalEdgeVisible {
+                slot.edgeEntity?.isEnabled = true
+                slot.edgeEntity?.model?.materials = [
+                    materials.unlit(color: slot.normalEdgeColor, opacity: slot.normalEdgeOpacity, doubleSided: false)
+                ]
+            } else {
+                slot.edgeEntity?.isEnabled = false
+            }
+        }
+        if let slotIdx = graphSlotIndex(forFileIndex: fileIndex) {
+            let slot = graphSlots[slotIdx]
+            if slot.normalEdgeVisible {
+                slot.edgeEntity?.isEnabled = true
+                slot.edgeEntity?.model?.materials = [
+                    materials.unlit(color: slot.normalEdgeColor, opacity: slot.normalEdgeOpacity, doubleSided: false)
+                ]
+            } else {
+                slot.edgeEntity?.isEnabled = false
+            }
         }
     }
 
-    private func slotIndex(forFileIndex index: Int) -> Int? {
+    private func towerSlotIndex(forFileIndex index: Int) -> Int? {
         if index >= 0, index < towerSlots.count, towerSlots[index].fileIndex == index {
             return index
         }
         return towerSlots.firstIndex { $0.fileIndex == index }
+    }
+
+    private func graphSlotIndex(forFileIndex index: Int) -> Int? {
+        if index >= 0, index < graphSlots.count, graphSlots[index].fileIndex == index {
+            return index
+        }
+        return graphSlots.firstIndex { $0.fileIndex == index }
+    }
+
+    private func strataSlot(forFileIndex index: Int) -> StrataColumnSlot? {
+        if index >= 0, index < strataSlots.count, strataSlots[index].fileIndex == index {
+            return strataSlots[index]
+        }
+        return strataSlots.first { $0.fileIndex == index }
+    }
+
+    private func resolvedGraphLayout(for input: CitySceneInput) -> GraphLayout {
+        if let provided = input.graphLayout {
+            return provided
+        }
+        if let cached = cachedGraphLayout, cached.positions.count == input.model.files.count {
+            return cached
+        }
+        let computed = CityLayout.computeGraph(model: input.model, cityLayout: input.layout)
+        cachedGraphLayout = computed
+        return computed
+    }
+
+    private func resolvedStrataLayout(for input: CitySceneInput) -> StrataLayout {
+        if let provided = input.strataLayout {
+            return provided
+        }
+        if let cached = cachedStrataLayout, cached.columns.count == input.model.files.count {
+            return cached
+        }
+        let computed = StrataLayout.compute(model: input.model)
+        cachedStrataLayout = computed
+        return computed
     }
 
     // MARK: - Main Input Synchronization
@@ -310,20 +526,25 @@ final class CitySceneController {
         let previous = lastInput
         let palette = ThemePalette.palette(for: input.scheme)
 
-        let repoKey = "\(input.model.document.repo)|\(input.model.document.head)|\(input.model.files.count)|\(input.layout.size)"
-        let needsGeometryRebuild = builtRepoKey != repoKey
+        let repoIdentityChanged = builtRepoIdentity != input.repositoryID
+        let geometryKey = "\(input.repositoryID)|\(input.model.document.head)|\(input.model.files.count)|\(input.model.commitCount)|\(input.layout.size)"
+        let needsGeometryRebuild = repoIdentityChanged
+            || builtGeometryKey != geometryKey
             || builtFileCount != input.model.files.count
             || abs(builtCitySize - input.layout.size) > 0.01
 
+        let viewModeChanged = previous != nil && previous?.viewMode != input.viewMode
         let schemeChanged = previous?.scheme != input.scheme
-        let focusChanged = needsGeometryRebuild || previous?.focusPath != input.focusPath
+        let focusChanged = needsGeometryRebuild || viewModeChanged || previous?.focusPath != input.focusPath
         let commitOrVisualChanged = needsGeometryRebuild
+            || viewModeChanged
             || schemeChanged
             || focusChanged
             || previous?.commitIndex != input.commitIndex
             || previous?.lens != input.lens
             || previous?.selectedPath != input.selectedPath
             || previous?.spotlightPaths != input.spotlightPaths
+            || previous?.model != input.model
 
         let presetChanged = previous != nil && previous?.cameraPreset != input.cameraPreset
         let resetTriggered = previous != nil && previous?.cameraResetTrigger != input.cameraResetTrigger
@@ -333,9 +554,20 @@ final class CitySceneController {
 
         if needsGeometryRebuild {
             clearHover()
+            cachedGraphLayout = input.graphLayout
+            cachedStrataLayout = input.strataLayout
             rebuildFloor(citySize: input.layout.size, palette: palette)
             rebuildTowers(model: input.model, layout: input.layout)
-            builtRepoKey = repoKey
+            graphNodesRoot.children.removeAll()
+            graphEdgesRoot.children.removeAll()
+            graphSlots.removeAll(keepingCapacity: true)
+            graphNodesBuilt = false
+            strataSlabsRoot.children.removeAll()
+            strataEdgesRoot.children.removeAll()
+            strataSlots.removeAll(keepingCapacity: true)
+
+            builtRepoIdentity = input.repositoryID
+            builtGeometryKey = geometryKey
             builtFileCount = input.model.files.count
             builtCitySize = input.layout.size
         } else if schemeChanged {
@@ -346,10 +578,31 @@ final class CitySceneController {
             updateStudioLights(palette: palette)
         }
 
+        // Toggle active view root hierarchy (matching web/src/main.js setView).
+        let mode = input.viewMode
+        towersRoot.isEnabled = (mode == .city)
+        graphRoot.isEnabled = (mode == .graph)
+        strataRoot.isEnabled = (mode == .strata)
+        floorRoot.isEnabled = (mode != .graph)
+        districtsRoot.isEnabled = (mode != .graph)
+
+        if viewModeChanged {
+            clearHover()
+        }
+
+        // Ensure Graph node entities exist before entering Graph view.
+        let graphLayout = (mode == .graph || focusChanged) ? resolvedGraphLayout(for: input) : nil
+        if mode == .graph && !graphNodesBuilt, let graphLayout {
+            rebuildGraphNodes(model: input.model, graphLayout: graphLayout)
+            graphNodesBuilt = true
+        }
+
         if focusChanged {
             currentFocusLayout = input.layout.computeFocusOffsets(
                 model: input.model,
-                focusPath: input.focusPath
+                focusPath: input.focusPath,
+                viewMode: mode,
+                graphLayout: graphLayout
             )
         }
 
@@ -358,27 +611,34 @@ final class CitySceneController {
         }
 
         if commitOrVisualChanged {
-            updateTowers(input: input, palette: palette, animate: !needsGeometryRebuild)
+            switch mode {
+            case .city:
+                updateTowers(input: input, palette: palette, animate: !needsGeometryRebuild && !viewModeChanged)
+            case .graph:
+                if let graphLayout {
+                    updateGraph(input: input, graphLayout: graphLayout, palette: palette)
+                }
+            case .strata:
+                let strataLayout = resolvedStrataLayout(for: input)
+                updateStrata(input: input, strataLayout: strataLayout, palette: palette)
+            }
             updateSelectionAndArcs(input: input, palette: palette)
         }
 
-        // Camera transitions
-        if needsGeometryRebuild {
-            cameraRig.snapToFitCity(
-                citySize: input.layout.size,
-                preset: input.cameraPreset,
-                viewportSize: viewportSize
-            )
-            applyCameraTransform()
+        // Camera transitions: NEVER reset camera when the same repo rescans live!
+        if previous == nil || repoIdentityChanged {
+            snapCameraForActiveView(input: input)
         } else if resetTriggered {
-            frameWholeCity(input: input, preset: input.cameraPreset)
+            frameWholeActiveView(input: input, preset: input.cameraPreset)
+        } else if viewModeChanged {
+            frameFocusOrWholeView(input: input)
         } else if frameSelectionTriggered {
             frameSelectionOrFocus(input: input)
         } else if presetChanged {
             cameraRig.animateToPreset(input.cameraPreset, viewportSize: viewportSize)
             startCameraTweenIfNeeded()
-        } else if focusChanged && previous != nil {
-            frameFocusChange(input: input)
+        } else if focusChanged && previous != nil && !needsGeometryRebuild {
+            frameFocusOrWholeView(input: input)
         }
 
         lastInput = input
@@ -388,19 +648,16 @@ final class CitySceneController {
     // MARK: - Studio Lighting Rig
 
     private func setupStudioLights() {
-        // Warm architectural key light from (1.0, 1.8, 1.1)
         keyLightEntity.name = "KeyLight"
         keyLightEntity.position = SIMD3<Float>(1.0, 1.8, 1.1) * 40.0
         keyLightEntity.look(at: .zero, from: keyLightEntity.position, relativeTo: nil)
         lightsRoot.addChild(keyLightEntity)
 
-        // Soft cool fill light from (-1.0, 0.8, -0.8)
         fillLightEntity.name = "FillLight"
         fillLightEntity.position = SIMD3<Float>(-1.0, 0.8, -0.8) * 40.0
         fillLightEntity.look(at: .zero, from: fillLightEntity.position, relativeTo: nil)
         lightsRoot.addChild(fillLightEntity)
 
-        // Subtle overhead/bounce fill so shadowed sides stay legible without bloom
         bounceLightEntity.name = "BounceLight"
         bounceLightEntity.position = SIMD3<Float>(-0.35, 1.4, 0.9) * 35.0
         bounceLightEntity.look(at: .zero, from: bounceLightEntity.position, relativeTo: nil)
@@ -408,8 +665,6 @@ final class CitySceneController {
     }
 
     private func updateStudioLights(palette: ScenePalette) {
-        // RealityKit directional intensities are in lux (default ~2145).
-        // Tuned so matte Lambert-like blocks show crisp top-vs-side plane contrast with zero bloom.
         let warmKey = CodeMapCore.RGBColor(
             r: min(1.0, palette.keyLight.r * 1.0),
             g: min(1.0, palette.keyLight.g * 0.985),
@@ -526,7 +781,7 @@ final class CitySceneController {
         }
     }
 
-    // MARK: - Towers & Ink Edges
+    // MARK: - City View (Towers & Ink Edges)
 
     private func rebuildTowers(model: CodeMapModel, layout: CityLayout) {
         towersRoot.children.removeAll()
@@ -607,14 +862,7 @@ final class CitySceneController {
 
             towerSlots[slotIdx].container.isEnabled = true
 
-            let loc: Int
-            if state == .deleted {
-                let prevIdx = max(0, min(k - 1, file.locAt.count - 1))
-                loc = file.locAt.isEmpty ? 1 : max(1, file.locAt[prevIdx])
-            } else {
-                loc = max(1, model.locAt(fileIndex: fileIndex, commit: k))
-            }
-
+            let loc = effectiveLOC(model: model, file: file, state: state, commit: k)
             let baseHeight = CityLayout.towerHeight(loc: loc)
             let focusXform = (focus != nil && fileIndex < focus!.files.count)
                 ? focus!.files[fileIndex]
@@ -641,7 +889,6 @@ final class CitySceneController {
                 towerSlots[slotIdx].container.transform = targetTransform
             }
 
-            // Compute fill color & architectural emphasis
             let fillColor = ThemePalette.lensColor(
                 model: model,
                 fileIndex: fileIndex,
@@ -696,7 +943,362 @@ final class CitySceneController {
         }
     }
 
-    // MARK: - Selection Beam & Import Arcs
+    // MARK: - Graph View (Force-Directed Octahedron Nodes + Batched Directional Edges)
+
+    private func rebuildGraphNodes(model: CodeMapModel, graphLayout: GraphLayout) {
+        graphNodesRoot.children.removeAll()
+        graphSlots.removeAll(keepingCapacity: true)
+        graphSlots.reserveCapacity(model.files.count)
+
+        let disableQuietEdges = model.files.count > Self.largeRepoEdgeThreshold
+
+        for pos in graphLayout.positions {
+            let idx = pos.fileIndex
+            guard idx >= 0, idx < model.files.count else { continue }
+
+            let worldPos = SIMD3<Float>(pos.x, pos.y, pos.z)
+            let container = Entity()
+            container.name = "gnode:\(idx)"
+            container.position = worldPos
+            container.scale = SIMD3<Float>(repeating: 0.6)
+
+            let fillEntity = ModelEntity(mesh: unitOctahedronMesh, materials: [])
+            fillEntity.name = "file:\(idx)"
+            container.addChild(fillEntity)
+
+            var edgeEntity: ModelEntity?
+            if !disableQuietEdges {
+                let edge = ModelEntity(mesh: unitOctahedronEdgeMesh, materials: [])
+                edge.name = "gedge:\(idx)"
+                container.addChild(edge)
+                edgeEntity = edge
+            }
+
+            graphNodesRoot.addChild(container)
+            graphSlots.append(
+                GraphNodeSlot(
+                    fileIndex: idx,
+                    container: container,
+                    fillEntity: fillEntity,
+                    edgeEntity: edgeEntity,
+                    worldPos: worldPos,
+                    radius: 0.6,
+                    exists: false,
+                    lit: false,
+                    ghost: false,
+                    normalEdgeColor: CodeMapCore.RGBColor(hex: 0x111111),
+                    normalEdgeOpacity: 0.72,
+                    normalEdgeVisible: !disableQuietEdges
+                )
+            )
+        }
+    }
+
+    private func updateGraph(
+        input: CitySceneInput,
+        graphLayout: GraphLayout,
+        palette: ScenePalette
+    ) {
+        let model = input.model
+        let k = max(0, min(input.commitIndex, model.commitCount))
+        let focus = currentFocusLayout
+        let isLargeRepo = model.files.count > Self.largeRepoEdgeThreshold
+        let spotlightSet = input.spotlightPaths
+        let hasSpotlight = spotlightSet != nil
+
+        for slotIdx in graphSlots.indices {
+            let fileIndex = graphSlots[slotIdx].fileIndex
+            guard fileIndex < model.files.count,
+                  let graphPos = graphLayout.position(forFileIndex: fileIndex)
+            else { continue }
+
+            let file = model.files[fileIndex]
+            let state = model.stateAt(fileIndex: fileIndex, commit: k)
+            let exists = model.existsAt(fileIndex: fileIndex, commit: k) || state == .deleted
+
+            graphSlots[slotIdx].exists = exists
+            if !exists {
+                graphSlots[slotIdx].container.isEnabled = false
+                graphSlots[slotIdx].radius = 0
+                graphSlots[slotIdx].lit = false
+                continue
+            }
+
+            graphSlots[slotIdx].container.isEnabled = true
+
+            let loc = effectiveLOC(model: model, file: file, state: state, commit: k)
+            let radius = CityLayout.nodeRadius(loc: loc)
+            let worldPos = SIMD3<Float>(graphPos.x, graphPos.y, graphPos.z)
+
+            let focusXform = (focus != nil && fileIndex < focus!.files.count)
+                ? focus!.files[fileIndex]
+                : FileFocusTransform(offsetX: 0, offsetZ: 0, squash: 1.0, ghost: false)
+
+            let isSelected = (input.selectedPath == file.path)
+            let isSpotlit = spotlightSet?.contains(file.path) ?? false
+            let isLit = (input.lens != .change) || (state != .clean) || isSelected || isSpotlit
+            let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected)
+
+            graphSlots[slotIdx].worldPos = worldPos
+            graphSlots[slotIdx].radius = radius
+            graphSlots[slotIdx].lit = isLit
+            graphSlots[slotIdx].ghost = isDimmed
+            graphSlots[slotIdx].container.position = worldPos
+            graphSlots[slotIdx].container.scale = SIMD3<Float>(repeating: radius)
+
+            let fillColor = ThemePalette.lensColor(
+                model: model,
+                fileIndex: fileIndex,
+                commit: k,
+                lens: input.lens,
+                scheme: input.scheme
+            )
+
+            let focusOpacity: Float = focusXform.ghost ? Self.ghostOpacity : 1.0
+            let spotOpacity: Float = (hasSpotlight && !isSpotlit && !isSelected) ? Self.spotlightDimOpacity : 1.0
+            let combinedGhost = focusOpacity * spotOpacity
+            let fillOpacity: Float = isDimmed ? (0.96 * combinedGhost) : 1.0
+
+            graphSlots[slotIdx].fillEntity.model?.materials = [
+                materials.matte(color: fillColor, opacity: fillOpacity)
+            ]
+
+            let shouldShowEdge = !isLargeRepo || isLit || isSelected || isSpotlit
+            let edgeColor = (isLit || isSpotlit || isSelected) ? palette.activeEdge : palette.cleanEdge
+            let edgeOpacity = (isLit || isSpotlit || isSelected ? 1.0 : 0.72) * combinedGhost
+            graphSlots[slotIdx].normalEdgeColor = edgeColor
+            graphSlots[slotIdx].normalEdgeOpacity = edgeOpacity
+            graphSlots[slotIdx].normalEdgeVisible = shouldShowEdge
+
+            let isHovered = (hoveredFileIndex == fileIndex)
+            if shouldShowEdge || isHovered {
+                let edgeEntity: ModelEntity
+                if let existing = graphSlots[slotIdx].edgeEntity {
+                    edgeEntity = existing
+                    edgeEntity.isEnabled = true
+                } else {
+                    let created = ModelEntity(mesh: unitOctahedronEdgeMesh, materials: [])
+                    created.name = "gedge:\(fileIndex)"
+                    graphSlots[slotIdx].container.addChild(created)
+                    graphSlots[slotIdx].edgeEntity = created
+                    edgeEntity = created
+                }
+
+                let finalEdgeColor = isHovered ? palette.beam : edgeColor
+                let finalEdgeOpacity = isHovered ? 1.0 : edgeOpacity
+                edgeEntity.model?.materials = [
+                    materials.unlit(color: finalEdgeColor, opacity: finalEdgeOpacity, doubleSided: false)
+                ]
+            } else {
+                graphSlots[slotIdx].edgeEntity?.isEnabled = false
+            }
+        }
+
+        rebuildGraphEdges(input: input, graphLayout: graphLayout, palette: palette)
+    }
+
+    private func rebuildGraphEdges(
+        input: CitySceneInput,
+        graphLayout: GraphLayout,
+        palette: ScenePalette
+    ) {
+        graphEdgesRoot.children.removeAll()
+        guard !graphLayout.edges.isEmpty else { return }
+
+        var hotFromSegs: [(SIMD3<Float>, SIMD3<Float>)] = []
+        var hotToSegs: [(SIMD3<Float>, SIMD3<Float>)] = []
+        var quietFromSegs: [(SIMD3<Float>, SIMD3<Float>)] = []
+        var quietToSegs: [(SIMD3<Float>, SIMD3<Float>)] = []
+        var dimmedSegs: [(SIMD3<Float>, SIMD3<Float>)] = []
+
+        for edge in graphLayout.edges {
+            guard edge.from < graphSlots.count, edge.to < graphSlots.count else { continue }
+            let a = graphSlots[edge.from]
+            let b = graphSlots[edge.to]
+            guard a.exists && b.exists else { continue }
+
+            let mid = (a.worldPos + b.worldPos) * 0.5
+            let dim = a.ghost || b.ghost
+            if dim {
+                dimmedSegs.append((a.worldPos, b.worldPos))
+            } else if a.lit && b.lit && input.lens == .change {
+                hotFromSegs.append((a.worldPos, mid))
+                hotToSegs.append((mid, b.worldPos))
+            } else {
+                quietFromSegs.append((a.worldPos, mid))
+                quietToSegs.append((mid, b.worldPos))
+            }
+        }
+
+        let baseRadius = max(0.032, min(0.085, input.layout.size * 0.0009))
+        let hotRadius = baseRadius * 1.35
+
+        func addEdgeBatch(
+            name: String,
+            segments: [(SIMD3<Float>, SIMD3<Float>)],
+            radius: Float,
+            color: CodeMapCore.RGBColor,
+            opacity: Float
+        ) {
+            guard let mesh = ProceduralMeshes.makeLineSegmentsMesh(segments: segments, radius: radius, name: name) else {
+                return
+            }
+            let entity = ModelEntity(
+                mesh: mesh,
+                materials: [materials.unlit(color: color, opacity: opacity, doubleSided: false)]
+            )
+            entity.name = name
+            graphEdgesRoot.addChild(entity)
+        }
+
+        // Dimmed edges blend toward the scene background so they recede in both Light and Dark themes.
+        let dimmedColor = CodeMapCore.RGBColor.lerp(palette.bg, palette.graphEdgeQuiet, t: Self.ghostOpacity)
+        addEdgeBatch(name: "GraphEdgesDimmed", segments: dimmedSegs, radius: baseRadius * 0.85, color: dimmedColor, opacity: 0.55)
+        addEdgeBatch(name: "GraphEdgesQuietFrom", segments: quietFromSegs, radius: baseRadius, color: palette.graphEdgeQuiet, opacity: 0.72)
+        addEdgeBatch(name: "GraphEdgesQuietTo", segments: quietToSegs, radius: baseRadius, color: palette.graphEdgeQuietTo, opacity: 0.78)
+        addEdgeBatch(name: "GraphEdgesHotFrom", segments: hotFromSegs, radius: hotRadius, color: palette.graphEdgeHot, opacity: 0.92)
+        addEdgeBatch(name: "GraphEdgesHotTo", segments: hotToSegs, radius: hotRadius, color: palette.graphEdgeHotTo, opacity: 0.95)
+    }
+
+    // MARK: - Strata View (Batched Commit-Layered Slabs)
+
+    private struct StrataBucketKey: Hashable {
+        let colorHex: UInt32
+        let opacityBucket: UInt8
+    }
+
+    private func updateStrata(
+        input: CitySceneInput,
+        strataLayout: StrataLayout,
+        palette: ScenePalette
+    ) {
+        strataSlabsRoot.children.removeAll()
+        strataEdgesRoot.children.removeAll()
+        strataSlots.removeAll(keepingCapacity: true)
+        strataSlots.reserveCapacity(input.model.files.count)
+
+        let model = input.model
+        let layout = input.layout
+        let k = max(0, min(input.commitIndex, model.commitCount))
+        let cutoff = min(k, max(0, model.commitCount - 1))
+        let focus = currentFocusLayout
+        let spotlightSet = input.spotlightPaths
+        let hasSpotlight = spotlightSet != nil
+
+        // Quantize commit color stops to keep batched draw calls low on deep histories.
+        let maxColorBuckets = 32
+        let commitCount = max(1, model.commitCount)
+
+        var slabBatches: [StrataBucketKey: (color: CodeMapCore.RGBColor, opacity: Float, boxes: [(center: SIMD3<Float>, size: SIMD3<Float>)])] = [:]
+        var hotEdgeBoxes: [(center: SIMD3<Float>, size: SIMD3<Float>)] = []
+        var quietEdgeBoxes: [(center: SIMD3<Float>, size: SIMD3<Float>)] = []
+
+        for fileIndex in 0..<model.files.count {
+            guard fileIndex < layout.footprints.count else { continue }
+            let file = model.files[fileIndex]
+            let fp = layout.footprints[fileIndex]
+            let focusXform = (focus != nil && fileIndex < focus!.files.count)
+                ? focus!.files[fileIndex]
+                : FileFocusTransform(offsetX: 0, offsetZ: 0, squash: 1.0, ghost: false)
+
+            let column = strataLayout.column(forFileIndex: fileIndex)
+            let visibleSlabs = column?.visibleSlabs(atCommit: k, commitCount: model.commitCount) ?? []
+            let baseHeight = column?.visibleHeight(atCommit: k, commitCount: model.commitCount) ?? 0
+            let renderedHeight = baseHeight * focusXform.squash
+            let worldCenter = SIMD3<Float>(fp.x + focusXform.offsetX, 0, fp.z + focusXform.offsetZ)
+
+            strataSlots.append(
+                StrataColumnSlot(
+                    fileIndex: fileIndex,
+                    worldCenter: worldCenter,
+                    footprintW: fp.w,
+                    footprintD: fp.d,
+                    renderedHeight: renderedHeight,
+                    exists: !visibleSlabs.isEmpty
+                )
+            )
+
+            guard !visibleSlabs.isEmpty else { continue }
+
+            let isSelected = (input.selectedPath == file.path)
+            let isSpotlit = spotlightSet?.contains(file.path) ?? false
+            let focusOpacity: Float = focusXform.ghost ? Self.ghostOpacity : 1.0
+            let spotOpacity: Float = (hasSpotlight && !isSpotlit && !isSelected) ? Self.spotlightDimOpacity : 1.0
+            let combinedGhost = focusOpacity * spotOpacity
+
+            for slab in visibleSlabs {
+                let isHot = (slab.commitIndex == k) || (k >= model.commitCount && slab.commitIndex == cutoff && file.cur?.status != "clean")
+                let color: CodeMapCore.RGBColor
+                if isHot || commitCount <= maxColorBuckets {
+                    color = ThemePalette.commitColor(index: slab.commitIndex, commitCount: commitCount)
+                } else {
+                    let bucketIdx = (slab.commitIndex * (maxColorBuckets - 1)) / max(1, commitCount - 1)
+                    color = ThemePalette.commitColor(index: bucketIdx, commitCount: maxColorBuckets)
+                }
+
+                let rawOpacity: Float = (isHot ? 0.96 : 0.88) * combinedGhost
+                let quantizedOpacity = (rawOpacity * 20.0).rounded() / 20.0
+                let bucketKey = StrataBucketKey(
+                    colorHex: color.hexUInt32,
+                    opacityBucket: UInt8(max(0, min(100, (quantizedOpacity * 100.0).rounded())))
+                )
+
+                let slabH = max(0.04, slab.height * focusXform.squash)
+                let centerY = (slab.y * focusXform.squash) + slabH * 0.5
+                let box = (
+                    center: SIMD3<Float>(worldCenter.x, centerY, worldCenter.z),
+                    size: SIMD3<Float>(fp.w, slabH, fp.d)
+                )
+
+                if var existing = slabBatches[bucketKey] {
+                    existing.boxes.append(box)
+                    slabBatches[bucketKey] = existing
+                } else {
+                    slabBatches[bucketKey] = (color: color, opacity: quantizedOpacity, boxes: [box])
+                }
+
+                if isHot || isSelected || isSpotlit {
+                    hotEdgeBoxes.append(box)
+                } else if quietEdgeBoxes.count < Self.maxStrataQuietEdgeSlabs {
+                    quietEdgeBoxes.append(box)
+                }
+            }
+        }
+
+        for (key, batch) in slabBatches {
+            guard let mesh = ProceduralMeshes.makeBatchedBoxesMesh(boxes: batch.boxes) else { continue }
+            let mat = materials.matte(color: batch.color, opacity: batch.opacity)
+            let entity = ModelEntity(mesh: mesh, materials: [mat])
+            entity.name = "StrataBatch:\(key.colorHex):\(key.opacityBucket)"
+            strataSlabsRoot.addChild(entity)
+        }
+
+        let edgeThickness = max(0.018, min(0.055, input.layout.size * 0.00075))
+        if let quietMesh = ProceduralMeshes.makeBatchedBoxEdgesMesh(
+            boxes: quietEdgeBoxes,
+            thickness: edgeThickness,
+            name: "StrataQuietEdges"
+        ) {
+            let entity = ModelEntity(
+                mesh: quietMesh,
+                materials: [materials.unlit(color: palette.cleanEdge, opacity: 0.68, doubleSided: false)]
+            )
+            strataEdgesRoot.addChild(entity)
+        }
+        if let hotMesh = ProceduralMeshes.makeBatchedBoxEdgesMesh(
+            boxes: hotEdgeBoxes,
+            thickness: edgeThickness * 1.25,
+            name: "StrataHotEdges"
+        ) {
+            let entity = ModelEntity(
+                mesh: hotMesh,
+                materials: [materials.unlit(color: palette.activeEdge, opacity: 0.98, doubleSided: false)]
+            )
+            strataEdgesRoot.addChild(entity)
+        }
+    }
+
+    // MARK: - Selection Beam & Import Arcs (All Views)
 
     private func setupSelectionEntities() {
         let beam = ModelEntity(mesh: selectionBeamMesh, materials: [])
@@ -720,15 +1322,15 @@ final class CitySceneController {
 
     private func updateSelectionAndArcs(input: CitySceneInput, palette: ScenePalette) {
         let model = input.model
+        let mode = input.viewMode
 
         // 1. Selection vertical coral pin
-        let selectedIndex: Int? = input.selectedPath.flatMap { model.byPath[$0] }
-        if let idx = selectedIndex,
-           let slot = slot(forFileIndex: idx),
-           slot.exists
+        if let selectedPath = input.selectedPath,
+           let idx = model.byPath[selectedPath],
+           let anchor = activeAnchor(forFileIndex: idx, viewMode: mode)
         {
             beamEntity?.isEnabled = true
-            beamEntity?.position = SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight, slot.worldCenter.z)
+            beamEntity?.position = anchor.beamOrigin
             beamEntity?.model?.materials = [
                 materials.unlit(color: palette.beam, opacity: 0.94, doubleSided: false)
             ]
@@ -752,35 +1354,29 @@ final class CitySceneController {
 
         if let path = activeSinglePath,
            let idx = model.byPath[path],
-           let originSlot = slot(forFileIndex: idx),
-           originSlot.exists
+           let originAnchor = activeAnchor(forFileIndex: idx, viewMode: mode)
         {
-            let fromTop = topAnchor(for: originSlot)
             for targetIdx in model.outgoingImports(for: path) {
-                if let targetSlot = slot(forFileIndex: targetIdx), targetSlot.exists {
-                    outgoingPairs.append((start: fromTop, end: topAnchor(for: targetSlot)))
+                if let targetAnchor = activeAnchor(forFileIndex: targetIdx, viewMode: mode) {
+                    outgoingPairs.append((start: originAnchor.arcPoint, end: targetAnchor.arcPoint))
                 }
             }
             for sourceIdx in model.incomingImports(for: path) {
-                if let sourceSlot = slot(forFileIndex: sourceIdx), sourceSlot.exists {
-                    incomingPairs.append((start: topAnchor(for: sourceSlot), end: fromTop))
+                if let sourceAnchor = activeAnchor(forFileIndex: sourceIdx, viewMode: mode) {
+                    incomingPairs.append((start: sourceAnchor.arcPoint, end: originAnchor.arcPoint))
                 }
             }
         } else if spotlitPaths.count >= 2 {
-            // Guide step spotlights multiple files: show outgoing imports flowing between them.
             for path in spotlitPaths.sorted() {
                 guard let idx = model.byPath[path],
-                      let originSlot = slot(forFileIndex: idx),
-                      originSlot.exists
+                      let originAnchor = activeAnchor(forFileIndex: idx, viewMode: mode)
                 else { continue }
-                let fromTop = topAnchor(for: originSlot)
                 for targetIdx in model.outgoingImports(for: path) {
                     let targetPath = model.files[targetIdx].path
                     guard spotlitPaths.contains(targetPath),
-                          let targetSlot = slot(forFileIndex: targetIdx),
-                          targetSlot.exists
+                          let targetAnchor = activeAnchor(forFileIndex: targetIdx, viewMode: mode)
                     else { continue }
-                    outgoingPairs.append((start: fromTop, end: topAnchor(for: targetSlot)))
+                    outgoingPairs.append((start: originAnchor.arcPoint, end: targetAnchor.arcPoint))
                 }
             }
         }
@@ -808,27 +1404,161 @@ final class CitySceneController {
         }
     }
 
-    private func slot(forFileIndex index: Int) -> TowerSlot? {
-        if index >= 0, index < towerSlots.count, towerSlots[index].fileIndex == index {
-            return towerSlots[index]
-        }
-        return towerSlots.first { $0.fileIndex == index }
+    private struct FileAnchor {
+        let beamOrigin: SIMD3<Float>
+        let arcPoint: SIMD3<Float>
+        let labelPoint: SIMD3<Float>
+        let center: SIMD3<Float>
+        let halfW: Float
+        let halfD: Float
+        let height: Float
     }
 
-    private func topAnchor(for slot: TowerSlot) -> SIMD3<Float> {
-        SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight + 0.15, slot.worldCenter.z)
+    private func activeAnchor(forFileIndex index: Int, viewMode: CodeMapViewMode) -> FileAnchor? {
+        switch viewMode {
+        case .city:
+            guard let slot = towerSlot(forFileIndex: index), slot.exists else { return nil }
+            let top = SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight, slot.worldCenter.z)
+            return FileAnchor(
+                beamOrigin: top,
+                arcPoint: SIMD3<Float>(top.x, top.y + 0.15, top.z),
+                labelPoint: SIMD3<Float>(top.x, top.y + 1.35, top.z),
+                center: SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight * 0.5, slot.worldCenter.z),
+                halfW: max(4.5, slot.footprintW * 2.4),
+                halfD: max(4.5, slot.footprintD * 2.4),
+                height: max(6.0, slot.renderedHeight * 1.4)
+            )
+
+        case .graph:
+            guard let slot = graphSlot(forFileIndex: index), slot.exists else { return nil }
+            return FileAnchor(
+                beamOrigin: slot.worldPos,
+                arcPoint: slot.worldPos,
+                labelPoint: SIMD3<Float>(slot.worldPos.x, slot.worldPos.y + slot.radius + 1.15, slot.worldPos.z),
+                center: slot.worldPos,
+                halfW: max(5.0, slot.radius * 4.0),
+                halfD: max(5.0, slot.radius * 4.0),
+                height: max(5.0, slot.radius * 4.0)
+            )
+
+        case .strata:
+            guard let slot = strataSlot(forFileIndex: index), slot.exists else { return nil }
+            let top = SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight, slot.worldCenter.z)
+            return FileAnchor(
+                beamOrigin: top,
+                arcPoint: SIMD3<Float>(top.x, top.y + 0.15, top.z),
+                labelPoint: SIMD3<Float>(top.x, top.y + 1.35, top.z),
+                center: SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight * 0.5, slot.worldCenter.z),
+                halfW: max(4.5, slot.footprintW * 2.4),
+                halfD: max(4.5, slot.footprintD * 2.4),
+                height: max(6.0, slot.renderedHeight * 1.4)
+            )
+        }
+    }
+
+    private func towerSlot(forFileIndex index: Int) -> TowerSlot? {
+        guard let i = towerSlotIndex(forFileIndex: index) else { return nil }
+        return towerSlots[i]
+    }
+
+    private func graphSlot(forFileIndex index: Int) -> GraphNodeSlot? {
+        guard let i = graphSlotIndex(forFileIndex: index) else { return nil }
+        return graphSlots[i]
+    }
+
+    private func effectiveLOC(model: CodeMapModel, file: ModelFile, state: FileState, commit k: Int) -> Int {
+        if state == .deleted {
+            let prevIdx = max(0, min(k - 1, file.locAt.count - 1))
+            return file.locAt.isEmpty ? 1 : max(1, file.locAt[prevIdx])
+        }
+        return max(1, model.locAt(fileIndex: file.index, commit: k))
     }
 
     // MARK: - Camera Framing & Tween Loop
 
-    private func frameWholeCity(input: CitySceneInput, preset: CameraPreset) {
-        let half = input.layout.size * 0.52
+    private func snapCameraForActiveView(input: CitySceneInput) {
+        if input.viewMode == .graph {
+            let graphLayout = resolvedGraphLayout(for: input)
+            let bounds = graphLayout.bounds()
+            cameraRig.snapToFitCity(
+                citySize: max(input.layout.size, max(bounds.halfWidth, bounds.halfDepth) * 2.0),
+                preset: input.cameraPreset,
+                viewportSize: viewportSize
+            )
+            cameraRig.animateToFitBox(
+                center: SIMD3<Float>(bounds.centerX, bounds.centerY, bounds.centerZ),
+                halfWidth: bounds.halfWidth,
+                halfDepth: bounds.halfDepth,
+                maxHeight: bounds.halfHeight * 2.0,
+                preset: input.cameraPreset,
+                viewportSize: viewportSize,
+                duration: .milliseconds(1)
+            )
+            cameraRig.step(now: ContinuousClock.now + .milliseconds(10))
+            applyCameraTransform()
+        } else {
+            cameraRig.snapToFitCity(
+                citySize: input.layout.size,
+                preset: input.cameraPreset,
+                viewportSize: viewportSize
+            )
+            applyCameraTransform()
+        }
+    }
+
+    private func frameWholeActiveView(input: CitySceneInput, preset: CameraPreset) {
+        switch input.viewMode {
+        case .graph:
+            let graphLayout = resolvedGraphLayout(for: input)
+            let visibleIndices = graphSlots.filter(\.exists).map(\.fileIndex)
+            let bounds = graphLayout.bounds(forFileIndices: visibleIndices.isEmpty ? nil : visibleIndices)
+            cameraRig.animateToFitBox(
+                center: SIMD3<Float>(bounds.centerX, bounds.centerY, bounds.centerZ),
+                halfWidth: bounds.halfWidth,
+                halfDepth: bounds.halfDepth,
+                maxHeight: bounds.halfHeight * 2.0,
+                preset: preset,
+                viewportSize: viewportSize
+            )
+            startCameraTweenIfNeeded()
+
+        case .strata:
+            let half = input.layout.size * 0.52
+            let maxH = max(10.0, strataSlots.map(\.renderedHeight).max() ?? (input.layout.size * 0.25))
+            cameraRig.animateToFitBox(
+                center: SIMD3<Float>(0, maxH * 0.22, 0),
+                halfWidth: half,
+                halfDepth: half,
+                maxHeight: maxH,
+                preset: preset,
+                viewportSize: viewportSize
+            )
+            startCameraTweenIfNeeded()
+
+        case .city:
+            let half = input.layout.size * 0.52
+            cameraRig.animateToFitBox(
+                center: .zero,
+                halfWidth: half,
+                halfDepth: half,
+                maxHeight: max(10.0, input.layout.size * 0.25),
+                preset: preset,
+                viewportSize: viewportSize
+            )
+            startCameraTweenIfNeeded()
+        }
+    }
+
+    private func frameSingleFile(fileIndex: Int, input: CitySceneInput) {
+        guard let anchor = activeAnchor(forFileIndex: fileIndex, viewMode: input.viewMode) else {
+            frameFocusOrWholeView(input: input)
+            return
+        }
         cameraRig.animateToFitBox(
-            center: .zero,
-            halfWidth: half,
-            halfDepth: half,
-            maxHeight: max(10.0, input.layout.size * 0.25),
-            preset: preset,
+            center: anchor.center,
+            halfWidth: anchor.halfW,
+            halfDepth: anchor.halfD,
+            maxHeight: anchor.height,
             viewportSize: viewportSize
         )
         startCameraTweenIfNeeded()
@@ -836,28 +1566,41 @@ final class CitySceneController {
 
     private func frameSelectionOrFocus(input: CitySceneInput) {
         if let selectedPath = input.selectedPath,
-           let idx = input.model.byPath[selectedPath],
-           let slot = slot(forFileIndex: idx),
-           slot.exists
+           let idx = input.model.byPath[selectedPath]
         {
-            let fp = input.layout.footprints[idx]
-            let center = SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight * 0.5, slot.worldCenter.z)
+            frameSingleFile(fileIndex: idx, input: input)
+            return
+        }
+        frameFocusOrWholeView(input: input)
+    }
+
+    private func frameFocusOrWholeView(input: CitySceneInput) {
+        let normalizedFocus = input.focusPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+
+        if input.viewMode == .graph {
+            let graphLayout = resolvedGraphLayout(for: input)
+            let scopedIndices: [Int]
+            if normalizedFocus.isEmpty {
+                scopedIndices = graphSlots.filter(\.exists).map(\.fileIndex)
+            } else {
+                scopedIndices = graphSlots.filter { slot in
+                    guard slot.exists, slot.fileIndex < input.model.files.count else { return false }
+                    let p = input.model.files[slot.fileIndex].path
+                    return p == normalizedFocus || p.hasPrefix("\(normalizedFocus)/")
+                }.map(\.fileIndex)
+            }
+            let bounds = graphLayout.bounds(forFileIndices: scopedIndices.isEmpty ? nil : scopedIndices)
             cameraRig.animateToFitBox(
-                center: center,
-                halfWidth: max(4.5, fp.w * 2.4),
-                halfDepth: max(4.5, fp.d * 2.4),
-                maxHeight: max(6.0, slot.renderedHeight * 1.4),
+                center: SIMD3<Float>(bounds.centerX, bounds.centerY, bounds.centerZ),
+                halfWidth: bounds.halfWidth,
+                halfDepth: bounds.halfDepth,
+                maxHeight: bounds.halfHeight * 2.0,
                 viewportSize: viewportSize
             )
             startCameraTweenIfNeeded()
             return
         }
 
-        frameFocusChange(input: input)
-    }
-
-    private func frameFocusChange(input: CitySceneInput) {
-        let normalizedFocus = input.focusPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !normalizedFocus.isEmpty,
            let district = input.layout.districtByPath[normalizedFocus]
         {
@@ -877,7 +1620,7 @@ final class CitySceneController {
             )
             startCameraTweenIfNeeded()
         } else {
-            frameWholeCity(input: input, preset: input.cameraPreset)
+            frameWholeActiveView(input: input, preset: input.cameraPreset)
         }
     }
 
@@ -915,6 +1658,7 @@ final class CitySceneController {
             return
         }
 
+        let mode = input.viewMode
         let marginX: CGFloat = 44
         let marginTop: CGFloat = 34
         let marginBottom: CGFloat = 42
@@ -946,14 +1690,12 @@ final class CitySceneController {
             result.append(ProjectedSceneLabel(id: id, text: text, position: screenPoint, kind: kind))
         }
 
-        // 1. Selected file pill (highest priority)
+        // 1. Selected file pill (highest priority, all 3 views)
         if let selectedPath = input.selectedPath,
            let idx = input.model.byPath[selectedPath],
-           let slot = slot(forFileIndex: idx),
-           slot.exists
+           let anchor = activeAnchor(forFileIndex: idx, viewMode: mode)
         {
-            let anchor = SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight + 1.35, slot.worldCenter.z)
-            if let screenPt = cameraRig.project(anchor, viewportSize: viewportSize) {
+            if let screenPt = cameraRig.project(anchor.labelPoint, viewportSize: viewportSize) {
                 tryAccept(
                     id: "sel:\(selectedPath)",
                     text: selectedPath,
@@ -964,18 +1706,16 @@ final class CitySceneController {
             }
         }
 
-        // 2. Guide spotlit file pills (excluding selected file)
+        // 2. Guide spotlit file pills (all 3 views, excluding selected file)
         if let spotlit = input.spotlightPaths, !spotlit.isEmpty {
             let cameraPos = cameraRig.cameraPosition
             var spotCandidates: [(path: String, name: String, pt: CGPoint, dist2: Float)] = []
             for path in spotlit where path != input.selectedPath {
                 guard let idx = input.model.byPath[path],
-                      let slot = slot(forFileIndex: idx),
-                      slot.exists
+                      let anchor = activeAnchor(forFileIndex: idx, viewMode: mode)
                 else { continue }
-                let anchor = SIMD3<Float>(slot.worldCenter.x, slot.renderedHeight + 1.2, slot.worldCenter.z)
-                if let screenPt = cameraRig.project(anchor, viewportSize: viewportSize) {
-                    let dist2 = simd_distance_squared(anchor, cameraPos)
+                if let screenPt = cameraRig.project(anchor.labelPoint, viewportSize: viewportSize) {
+                    let dist2 = simd_distance_squared(anchor.labelPoint, cameraPos)
                     spotCandidates.append((path, input.model.files[idx].name, screenPt, dist2))
                 }
             }
@@ -990,84 +1730,81 @@ final class CitySceneController {
             }
         }
 
-        // 3. Clickable district labels (top-level when unfocused, or focused + immediate children).
-        // Ordered deterministically by district footprint area (not camera distance) and anchored
-        // at each district's center so labels never randomly pop in/out as you orbit the camera.
-        let normalizedFocus = input.focusPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let focusDepth = normalizedFocus.isEmpty ? 0 : normalizedFocus.split(separator: "/").count
+        // 3. Clickable district labels (City and Strata views only; hidden in Graph view).
+        if mode != .graph {
+            let normalizedFocus = input.focusPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let focusDepth = normalizedFocus.isEmpty ? 0 : normalizedFocus.split(separator: "/").count
 
-        var districtCandidates: [(district: DistrictBox, rect: DistrictFocusRect, pt: CGPoint, area: Float, isFocused: Bool)] = []
-        for district in input.layout.districts {
-            let show: Bool
-            let isFocused = !normalizedFocus.isEmpty && district.path == normalizedFocus
-            if normalizedFocus.isEmpty {
-                show = (district.depth == 1)
-            } else {
-                let isDirectChild = district.path.hasPrefix("\(normalizedFocus)/") && district.depth == focusDepth + 1
-                show = isFocused || isDirectChild
-            }
-            guard show else { continue }
+            var districtCandidates: [(district: DistrictBox, rect: DistrictFocusRect, pt: CGPoint, area: Float, isFocused: Bool)] = []
+            for district in input.layout.districts {
+                let show: Bool
+                let isFocused = !normalizedFocus.isEmpty && district.path == normalizedFocus
+                if normalizedFocus.isEmpty {
+                    show = (district.depth == 1)
+                } else {
+                    let isDirectChild = district.path.hasPrefix("\(normalizedFocus)/") && district.depth == focusDepth + 1
+                    show = isFocused || isDirectChild
+                }
+                guard show else { continue }
 
-            let rect = currentFocusLayout?.districts[district.path] ?? DistrictFocusRect(
-                path: district.path,
-                x: district.x,
-                z: district.z,
-                w: district.w,
-                d: district.d
-            )
-            // Anchor at the district center for 360° orbit stability; lift focused label slightly.
-            let anchor = SIMD3<Float>(rect.x, isFocused ? 0.55 : 0.35, rect.z)
-            if let screenPt = cameraRig.project(anchor, viewportSize: viewportSize) {
-                districtCandidates.append((district, rect, screenPt, rect.w * rect.d, isFocused))
-            }
-        }
-
-        districtCandidates.sort { lhs, rhs in
-            if lhs.isFocused != rhs.isFocused { return lhs.isFocused }
-            if abs(lhs.area - rhs.area) > 0.01 { return lhs.area > rhs.area }
-            return lhs.district.path < rhs.district.path
-        }
-
-        // Keep all immediate child district labels visible (using gentle vertical nudging when
-        // two labels would directly collide instead of dropping them mid-orbit).
-        for cand in districtCandidates.prefix(64) {
-            let label = cand.district.depth == 1 ? "/\(cand.district.name)" : cand.district.name
-            let estWidth = CGFloat(label.count) * 6.8 + 16.0
-            let estHeight: CGFloat = 21.0
-
-            var placedPt = cand.pt
-            let nudgeSteps: [CGFloat] = [0, -22, 22, -44, 44]
-            var accepted = false
-            for dy in nudgeSteps {
-                let candidatePt = CGPoint(x: cand.pt.x, y: cand.pt.y + dy)
-                guard candidatePt.x >= marginX,
-                      candidatePt.x <= maxX,
-                      candidatePt.y >= marginTop,
-                      candidatePt.y <= maxY
-                else { continue }
-                let rect = CGRect(
-                    x: candidatePt.x - estWidth * 0.5,
-                    y: candidatePt.y - estHeight * 0.5,
-                    width: estWidth,
-                    height: estHeight
+                let rect = currentFocusLayout?.districts[district.path] ?? DistrictFocusRect(
+                    path: district.path,
+                    x: district.x,
+                    z: district.z,
+                    w: district.w,
+                    d: district.d
                 )
-                if cand.isFocused || !occupied.contains(where: { $0.intersects(rect) }) {
-                    placedPt = candidatePt
-                    occupied.append(rect)
-                    accepted = true
-                    break
+                let anchor = SIMD3<Float>(rect.x, isFocused ? 0.55 : 0.35, rect.z)
+                if let screenPt = cameraRig.project(anchor, viewportSize: viewportSize) {
+                    districtCandidates.append((district, rect, screenPt, rect.w * rect.d, isFocused))
                 }
             }
 
-            if accepted {
-                result.append(
-                    ProjectedSceneLabel(
-                        id: "dir:\(cand.district.path)",
-                        text: label,
-                        position: placedPt,
-                        kind: .district(path: cand.district.path, isFocused: cand.isFocused, depth: cand.district.depth)
+            districtCandidates.sort { lhs, rhs in
+                if lhs.isFocused != rhs.isFocused { return lhs.isFocused }
+                if abs(lhs.area - rhs.area) > 0.01 { return lhs.area > rhs.area }
+                return lhs.district.path < rhs.district.path
+            }
+
+            for cand in districtCandidates.prefix(64) {
+                let label = cand.district.depth == 1 ? "/\(cand.district.name)" : cand.district.name
+                let estWidth = CGFloat(label.count) * 6.8 + 16.0
+                let estHeight: CGFloat = 21.0
+
+                var placedPt = cand.pt
+                let nudgeSteps: [CGFloat] = [0, -22, 22, -44, 44]
+                var accepted = false
+                for dy in nudgeSteps {
+                    let candidatePt = CGPoint(x: cand.pt.x, y: cand.pt.y + dy)
+                    guard candidatePt.x >= marginX,
+                          candidatePt.x <= maxX,
+                          candidatePt.y >= marginTop,
+                          candidatePt.y <= maxY
+                    else { continue }
+                    let rect = CGRect(
+                        x: candidatePt.x - estWidth * 0.5,
+                        y: candidatePt.y - estHeight * 0.5,
+                        width: estWidth,
+                        height: estHeight
                     )
-                )
+                    if cand.isFocused || !occupied.contains(where: { $0.intersects(rect) }) {
+                        placedPt = candidatePt
+                        occupied.append(rect)
+                        accepted = true
+                        break
+                    }
+                }
+
+                if accepted {
+                    result.append(
+                        ProjectedSceneLabel(
+                            id: "dir:\(cand.district.path)",
+                            text: label,
+                            position: placedPt,
+                            kind: .district(path: cand.district.path, isFocused: cand.isFocused, depth: cand.district.depth)
+                        )
+                    )
+                }
             }
         }
 

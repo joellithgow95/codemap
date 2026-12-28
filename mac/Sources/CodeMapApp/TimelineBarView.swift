@@ -49,6 +49,27 @@ struct TimelineBarView: View {
                 state.stepCommit(1)
             }
 
+            JRLSegmentedChipButton(
+                title: state.isComparingRange ? "Pin A ✓" : "Pin A",
+                isActive: state.isComparingRange,
+                activeFill: JRLColor.accent2
+            ) {
+                state.toggleCompareBase()
+            }
+            .help(state.isComparingRange ? "Clear compare base (P)" : "Pin current stop as compare base A (P)")
+
+            if model.document.pull != nil && model.commitCount > 0 {
+                let prTargetB = model.commitCount > 1 ? model.commitCount - 1 : model.commitCount
+                JRLSegmentedChipButton(
+                    title: "Whole PR",
+                    isActive: state.compareBaseIndex == 0 && state.commitIndex == prTargetB,
+                    activeFill: JRLColor.accent3
+                ) {
+                    state.compareWholePR()
+                }
+                .help("Compare the PR's full commit range")
+            }
+
             Slider(
                 value: Binding(
                     get: { Double(min(state.commitIndex, upperBound)) },
@@ -61,7 +82,40 @@ struct TimelineBarView: View {
                 step: 1
             )
             .disabled(model.commitCount == 0 || upperBound == 0)
-            .tint(JRLColor.accent)
+            .tint(state.isComparingRange ? JRLColor.accent2 : JRLColor.accent)
+
+            if let delta = state.activeRangeDelta {
+                HStack(spacing: 5) {
+                    Text(
+                        verbatim: "\(state.shortLabel(forTimelineIndex: delta.fromIndex)) → \(state.shortLabel(forTimelineIndex: delta.toIndex))"
+                    )
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .foregroundStyle(JRLColor.accentText)
+
+                    Button {
+                        state.clearCompareBase()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(JRLColor.text)
+                            .frame(width: 16, height: 16)
+                            .background(JRLColor.surface, in: RoundedRectangle(cornerRadius: 3))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3)
+                                    .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Exit range compare mode")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(JRLColor.bg, in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
+                        .strokeBorder(JRLColor.border, lineWidth: 1)
+                )
+            }
 
             if !state.isRemoteGitHubRepo {
                 JRLSegmentedChipButton(
@@ -79,7 +133,66 @@ struct TimelineBarView: View {
 
     private func metadataRow(model: CodeMapModel) -> some View {
         HStack(spacing: 8) {
-            if state.isWorkingTree {
+            if let delta = state.activeRangeDelta {
+                let s = delta.summary
+                let shortA = state.shortLabel(forTimelineIndex: delta.fromIndex)
+                let shortB = state.shortLabel(forTimelineIndex: delta.toIndex)
+
+                JRLBadge(
+                    text: "DELTA",
+                    fill: JRLColor.accent2,
+                    foreground: JRLColor.onAccent,
+                    border: JRLColor.border
+                )
+
+                Text(verbatim: "\(shortA) → \(shortB)")
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(JRLColor.text)
+
+                if s.changedCount == 0 {
+                    Text(verbatim: "No changes in range")
+                        .font(.callout)
+                        .foregroundStyle(JRLColor.textMuted)
+                } else {
+                    HStack(spacing: 8) {
+                        if s.added > 0 {
+                            Text(verbatim: "+\(s.added) added")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(JRLColor.focus)
+                        }
+                        if s.grew > 0 {
+                            Text(verbatim: "↑\(s.grew) grew")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(JRLColor.focus)
+                        }
+                        if s.shrank > 0 {
+                            Text(verbatim: "↓\(s.shrank) shrank")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(JRLColor.accentText)
+                        }
+                        if s.modified > 0 {
+                            Text(verbatim: "~\(s.modified) mod")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(JRLColor.textMuted)
+                        }
+                        if s.deleted > 0 {
+                            Text(verbatim: "-\(s.deleted) del")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(JRLColor.danger)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Text(verbatim: "\(formatSignedDelta(s.totalDeltaLoc)) LOC")
+                    .font(.system(.caption, design: .monospaced).weight(.bold))
+                    .foregroundStyle(
+                        s.totalDeltaLoc > 0
+                            ? JRLColor.focus
+                            : (s.totalDeltaLoc < 0 ? JRLColor.danger : JRLColor.textMuted)
+                    )
+            } else if state.isWorkingTree {
                 JRLBadge(
                     text: "WORKING TREE",
                     fill: JRLColor.accent3,
@@ -149,11 +262,20 @@ struct TimelineBarView: View {
 
             switch state.lens {
             case .change:
-                legendSwatch(color: palette.stateColor(for: .added).displayColor, label: "Added")
-                legendSwatch(color: palette.stateColor(for: .modified).displayColor, label: "Modified")
-                legendSwatch(color: palette.stateColor(for: .deleted).displayColor, label: "Deleted")
-                legendSwatch(color: palette.stateColor(for: .staged).displayColor, label: "Staged")
-                legendSwatch(color: palette.stateColor(for: .clean).displayColor, label: "Clean")
+                if state.isComparingRange {
+                    legendSwatch(color: palette.deltaColor(for: .added).displayColor, label: "Added")
+                    legendSwatch(color: palette.deltaColor(for: .grew).displayColor, label: "Grew")
+                    legendSwatch(color: palette.deltaColor(for: .shrank).displayColor, label: "Shrank")
+                    legendSwatch(color: palette.deltaColor(for: .modified).displayColor, label: "Modified")
+                    ghostLegendSwatch(color: palette.deltaColor(for: .deleted).displayColor, label: "Deleted")
+                    legendSwatch(color: palette.deltaColor(for: .unchanged).displayColor, label: "Unchanged")
+                } else {
+                    legendSwatch(color: palette.stateColor(for: .added).displayColor, label: "Added")
+                    legendSwatch(color: palette.stateColor(for: .modified).displayColor, label: "Modified")
+                    legendSwatch(color: palette.stateColor(for: .deleted).displayColor, label: "Deleted")
+                    legendSwatch(color: palette.stateColor(for: .staged).displayColor, label: "Staged")
+                    legendSwatch(color: palette.stateColor(for: .clean).displayColor, label: "Clean")
+                }
 
             case .language:
                 let topLangs = topLanguages(in: model, limit: 7)
@@ -314,6 +436,21 @@ struct TimelineBarView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
                         .strokeBorder(JRLColor.border.opacity(0.6), lineWidth: 0.75)
+                )
+                .frame(width: 10, height: 10)
+            Text(verbatim: label)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(JRLColor.textMuted)
+        }
+    }
+
+    private func ghostLegendSwatch(color: Color, label: String) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color.opacity(0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(color, style: StrokeStyle(lineWidth: 1.4, dash: [2.5, 1.5]))
                 )
                 .frame(width: 10, height: 10)
             Text(verbatim: label)

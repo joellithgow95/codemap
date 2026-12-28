@@ -27,6 +27,10 @@ struct HoveredTowerInfo: Equatable {
     let state: FileState
     let commitCount: Int
     let ownershipLine: String?
+    let deltaStatus: RangeDeltaStatus?
+    let locA: Int?
+    let deltaLoc: Int?
+    let touchingCommitCount: Int?
     let screenPoint: CGPoint
 }
 
@@ -43,6 +47,8 @@ final class CitySceneController {
     private static let offboardingDimOpacity: Float = 0.22
     private static let maxBlastArcs = 240
     private static let maxCycleArcs = 300
+    private static let deletedGhostHeight: Float = 0.45
+    private static let deletedGhostFillOpacity: Float = 0.16
 
     // MARK: - Scene Hierarchy
 
@@ -96,6 +102,7 @@ final class CitySceneController {
         let fileIndex: Int
         let container: Entity
         let fillEntity: ModelEntity
+        var capEntity: ModelEntity?
         var edgeEntity: ModelEntity?
         var worldCenter: SIMD3<Float>
         var footprintW: Float
@@ -146,6 +153,7 @@ final class CitySceneController {
     private var lastInput: CitySceneInput?
     private var builtRepoIdentity: String?
     private var builtGeometryKey: String?
+    private var activeRangeDelta: RangeDelta?
     private var builtFileCount: Int = -1
     private var builtCitySize: Float = -1
     private var currentFocusLayout: FocusLayout?
@@ -383,7 +391,8 @@ final class CitySceneController {
         let file = input.model.files[hitIndex]
         let k = max(0, min(input.commitIndex, input.model.commitCount))
         let state = input.model.stateAt(fileIndex: hitIndex, commit: k)
-        let loc = input.model.locAt(fileIndex: hitIndex, commit: k)
+        let fd = activeRangeDelta?.fileDelta(at: hitIndex)
+        let loc = fd?.locB ?? input.model.locAt(fileIndex: hitIndex, commit: k)
         let ownershipLine: String?
         switch input.lens {
         case .ownership:
@@ -422,6 +431,10 @@ final class CitySceneController {
             state: state,
             commitCount: file.events.count,
             ownershipLine: ownershipLine,
+            deltaStatus: fd?.status,
+            locA: fd?.locA,
+            deltaLoc: fd?.deltaLoc,
+            touchingCommitCount: fd?.touchingCommits.count,
             screenPoint: screenPoint
         )
     }
@@ -580,6 +593,7 @@ final class CitySceneController {
             || schemeChanged
             || focusChanged
             || previous?.commitIndex != input.commitIndex
+            || previous?.compareBaseIndex != input.compareBaseIndex
             || previous?.lens != input.lens
             || previous?.selectedPath != input.selectedPath
             || previous?.spotlightPaths != input.spotlightPaths
@@ -866,6 +880,7 @@ final class CitySceneController {
                     fileIndex: idx,
                     container: container,
                     fillEntity: fillEntity,
+                    capEntity: nil,
                     edgeEntity: edgeEntity,
                     worldCenter: SIMD3<Float>(footprint.x, 0, footprint.z),
                     footprintW: footprint.w,
@@ -884,6 +899,11 @@ final class CitySceneController {
         let model = input.model
         let layout = input.layout
         let k = max(0, min(input.commitIndex, model.commitCount))
+        let rangeDelta: RangeDelta? = input.compareBaseIndex.map {
+            model.computeRangeDelta(from: $0, to: k)
+        }
+        activeRangeDelta = rangeDelta
+
         let focus = currentFocusLayout
         let isLargeRepo = model.files.count > Self.largeRepoEdgeThreshold
         let spotlightSet = input.spotlightPaths
@@ -900,6 +920,141 @@ final class CitySceneController {
 
             let file = model.files[fileIndex]
             let fp = layout.footprints[fileIndex]
+            let focusXform = (focus != nil && fileIndex < focus!.files.count)
+                ? focus!.files[fileIndex]
+                : FileFocusTransform(offsetX: 0, offsetZ: 0, squash: 1.0, ghost: false)
+            let isSelected = (input.selectedPath == file.path)
+            let isSpotlit = spotlightSet?.contains(file.path) ?? false
+            let focusOpacity: Float = focusXform.ghost ? Self.ghostOpacity : 1.0
+            let spotOpacity: Float = (hasSpotlight && !isSpotlit && !isSelected) ? Self.spotlightDimOpacity : 1.0
+            let combinedGhost = focusOpacity * spotOpacity
+
+            if let rangeDelta, let fd = rangeDelta.fileDelta(at: fileIndex) {
+                let exists = fd.status != .absent
+                towerSlots[slotIdx].exists = exists
+                if !exists {
+                    towerSlots[slotIdx].container.isEnabled = false
+                    towerSlots[slotIdx].capEntity?.isEnabled = false
+                    towerSlots[slotIdx].renderedHeight = 0
+                    continue
+                }
+
+                towerSlots[slotIdx].container.isEnabled = true
+
+                let isDeletedGhost = (fd.status == .deleted)
+                let baseHeight: Float = isDeletedGhost
+                    ? Self.deletedGhostHeight
+                    : CityLayout.towerHeight(loc: max(1, fd.locB))
+                let finalHeight = max(0.15, baseHeight * focusXform.squash)
+                let pos = SIMD3<Float>(fp.x + focusXform.offsetX, 0, fp.z + focusXform.offsetZ)
+                let scale = SIMD3<Float>(fp.w, finalHeight, fp.d)
+                let targetTransform = Transform(scale: scale, rotation: simd_quatf(angle: 0, axis: [0, 1, 0]), translation: pos)
+
+                towerSlots[slotIdx].worldCenter = pos
+                towerSlots[slotIdx].footprintW = fp.w
+                towerSlots[slotIdx].footprintD = fp.d
+                towerSlots[slotIdx].renderedHeight = finalHeight
+
+                if animate {
+                    towerSlots[slotIdx].container.move(
+                        to: targetTransform,
+                        relativeTo: towersRoot,
+                        duration: 0.26,
+                        timingFunction: .easeOut
+                    )
+                } else {
+                    towerSlots[slotIdx].container.transform = targetTransform
+                }
+
+                let isChangeLens = (input.lens == .change)
+                let fillColor: CodeMapCore.RGBColor
+                if isChangeLens || isDeletedGhost {
+                    fillColor = palette.deltaColor(for: fd.status)
+                } else {
+                    fillColor = ThemePalette.lensColor(
+                        model: model,
+                        fileIndex: fileIndex,
+                        commit: rangeDelta.toIndex,
+                        lens: input.lens,
+                        scheme: input.scheme
+                    )
+                }
+
+                let isLit = !isChangeLens || fd.status.isChanged || isSelected || isSpotlit
+                let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected)
+                let fillOpacity: Float = isDeletedGhost
+                    ? (Self.deletedGhostFillOpacity * combinedGhost)
+                    : (isDimmed ? (0.96 * combinedGhost) : 1.0)
+
+                towerSlots[slotIdx].fillEntity.model?.materials = [
+                    materials.matte(color: fillColor, opacity: fillOpacity)
+                ]
+
+                let showCap = isChangeLens && (fd.status == .grew || fd.status == .shrank)
+                if showCap {
+                    let hA = CityLayout.towerHeight(loc: max(1, fd.locA))
+                    let hB = baseHeight
+                    let rawFrac: Float = fd.status == .grew
+                        ? (hB - hA) / max(0.01, hB)
+                        : (hA - hB) / max(0.01, max(hA, hB))
+                    let capFrac = min(0.45, max(0.14, rawFrac))
+                    let capEntity: ModelEntity
+                    if let existing = towerSlots[slotIdx].capEntity {
+                        capEntity = existing
+                        capEntity.isEnabled = true
+                    } else {
+                        let created = ModelEntity(mesh: unitBoxMesh, materials: [])
+                        created.name = "cap:\(fileIndex)"
+                        towerSlots[slotIdx].container.addChild(created)
+                        towerSlots[slotIdx].capEntity = created
+                        capEntity = created
+                    }
+                    capEntity.position = SIMD3<Float>(0, 1.0 - capFrac, 0)
+                    capEntity.scale = SIMD3<Float>(1.008, capFrac + 0.002, 1.008)
+                    let capColor = fd.status == .grew ? palette.deltaCapGrew : palette.deltaCapShrank
+                    capEntity.model?.materials = [
+                        materials.matte(color: capColor, opacity: fillOpacity)
+                    ]
+                } else {
+                    towerSlots[slotIdx].capEntity?.isEnabled = false
+                }
+
+                let shouldShowEdge = isDeletedGhost || !isLargeRepo || isLit || isSelected || isSpotlit
+                let edgeColor = isDeletedGhost
+                    ? palette.deltaColor(for: .deleted)
+                    : ((isLit || isSpotlit || isSelected) ? palette.activeEdge : palette.cleanEdge)
+                let edgeOpacity = (isDeletedGhost || isLit || isSpotlit || isSelected ? 1.0 : 0.72) * combinedGhost
+                towerSlots[slotIdx].normalEdgeColor = edgeColor
+                towerSlots[slotIdx].normalEdgeOpacity = edgeOpacity
+                towerSlots[slotIdx].normalEdgeVisible = shouldShowEdge
+
+                let isHovered = (hoveredFileIndex == fileIndex)
+                if shouldShowEdge || isHovered {
+                    let edgeEntity: ModelEntity
+                    if let existing = towerSlots[slotIdx].edgeEntity {
+                        edgeEntity = existing
+                        edgeEntity.isEnabled = true
+                    } else {
+                        let created = ModelEntity(mesh: unitEdgeMesh, materials: [])
+                        created.name = "edge:\(fileIndex)"
+                        towerSlots[slotIdx].container.addChild(created)
+                        towerSlots[slotIdx].edgeEntity = created
+                        edgeEntity = created
+                    }
+
+                    let finalEdgeColor = isHovered ? palette.beam : edgeColor
+                    let finalEdgeOpacity = isHovered ? 1.0 : edgeOpacity
+                    edgeEntity.model?.materials = [
+                        materials.unlit(color: finalEdgeColor, opacity: finalEdgeOpacity, doubleSided: false)
+                    ]
+                } else {
+                    towerSlots[slotIdx].edgeEntity?.isEnabled = false
+                }
+                continue
+            }
+
+            // Single-commit mode
+            towerSlots[slotIdx].capEntity?.isEnabled = false
             let state = model.stateAt(fileIndex: fileIndex, commit: k)
             let exists = model.existsAt(fileIndex: fileIndex, commit: k) || state == .deleted
 
@@ -914,10 +1069,6 @@ final class CitySceneController {
 
             let loc = effectiveLOC(model: model, file: file, state: state, commit: k)
             let baseHeight = CityLayout.towerHeight(loc: loc)
-            let focusXform = (focus != nil && fileIndex < focus!.files.count)
-                ? focus!.files[fileIndex]
-                : FileFocusTransform(offsetX: 0, offsetZ: 0, squash: 1.0, ghost: false)
-
             let finalHeight = max(0.15, baseHeight * focusXform.squash)
             let pos = SIMD3<Float>(fp.x + focusXform.offsetX, 0, fp.z + focusXform.offsetZ)
             let scale = SIMD3<Float>(fp.w, finalHeight, fp.d)
@@ -940,8 +1091,6 @@ final class CitySceneController {
             }
 
             // Compute fill color & architectural emphasis
-            let isSelected = (input.selectedPath == file.path)
-            let isSpotlit = spotlightSet?.contains(file.path) ?? false
             let isCyclic = showCycles && cyclicFiles.contains(file.path)
             let blastHop = blast?.distances[file.path]
             let isBlastOrigin = (blast != nil) && isSelected
@@ -976,8 +1125,6 @@ final class CitySceneController {
             let isOverlayMuted = hasAnalysisOverlay && !isOverlayHit && !isSelected
             let isDimmed = focusXform.ghost || (hasSpotlight && !isSpotlit && !isSelected) || isOverlayMuted || offboardDim
 
-            let focusOpacity: Float = focusXform.ghost ? Self.ghostOpacity : 1.0
-            let spotOpacity: Float = (hasSpotlight && !isSpotlit && !isSelected) ? Self.spotlightDimOpacity : 1.0
             let overlayOpacity: Float = isOverlayMuted ? Self.overlayDimOpacity : 1.0
             let offboardOpacity: Float = offboardDim ? Self.offboardingDimOpacity : 1.0
             let combinedGhost = focusOpacity * spotOpacity * overlayOpacity * offboardOpacity

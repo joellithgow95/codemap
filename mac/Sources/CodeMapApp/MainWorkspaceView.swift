@@ -467,6 +467,9 @@ struct MainWorkspaceView: View {
         case "c", "C":
             state.toggleCycles()
             return .handled
+        case "p", "P":
+            state.toggleCompareBase()
+            return .handled
         case "/":
             state.isSearchPresented = true
             return .handled

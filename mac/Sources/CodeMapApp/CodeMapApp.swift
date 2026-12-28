@@ -290,6 +290,21 @@ private struct CodeMapCommands: Commands {
                 }
             }
             .disabled(state.model == nil)
+
+            Divider()
+
+            Button(state.isComparingRange ? "Clear Compare Base" : "Pin Compare Base (A)") {
+                state.toggleCompareBase()
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .disabled(state.model == nil)
+
+            if state.model?.document.pull != nil {
+                Button("Compare Whole PR") {
+                    state.compareWholePR()
+                }
+                .disabled((state.model?.commitCount ?? 0) == 0)
+            }
         }
 
         CommandMenu("Guides") {

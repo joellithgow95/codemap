@@ -10,6 +10,7 @@ public struct CitySceneInput: Equatable, Sendable {
     public var strataLayout: StrataLayout?
     public var viewMode: CodeMapViewMode
     public var commitIndex: Int
+    public var compareBaseIndex: Int?
     public var lens: CodeMapLens
     public var focusPath: String
     public var selectedPath: String?
@@ -31,6 +32,7 @@ public struct CitySceneInput: Equatable, Sendable {
         strataLayout: StrataLayout? = nil,
         viewMode: CodeMapViewMode = .city,
         commitIndex: Int,
+        compareBaseIndex: Int? = nil,
         lens: CodeMapLens,
         focusPath: String,
         selectedPath: String?,
@@ -53,6 +55,7 @@ public struct CitySceneInput: Equatable, Sendable {
         self.strataLayout = strataLayout
         self.viewMode = viewMode
         self.commitIndex = commitIndex
+        self.compareBaseIndex = compareBaseIndex
         self.lens = lens
         self.focusPath = focusPath
         self.selectedPath = selectedPath

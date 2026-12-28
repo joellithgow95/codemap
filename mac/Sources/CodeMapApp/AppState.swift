@@ -130,6 +130,7 @@ public final class AppState {
 
     // MARK: - Timeline & Playback
     public var commitIndex: Int = 0
+    public var compareBaseIndex: Int?
     public var isPlaying: Bool = false
 
     // MARK: - View, Navigation & Inspector
@@ -235,6 +236,24 @@ public final class AppState {
         return model.commits[commitIndex]
     }
 
+    public var isComparingRange: Bool {
+        compareBaseIndex != nil
+    }
+
+    public var activeRangeDelta: RangeDelta? {
+        guard let model, let base = compareBaseIndex else { return nil }
+        return model.computeRangeDelta(from: base, to: commitIndex)
+    }
+
+    public func shortLabel(forTimelineIndex index: Int) -> String {
+        guard let model else { return "\(index)" }
+        if index >= model.commitCount || model.commits.isEmpty {
+            return "WT"
+        }
+        let clamped = max(0, index)
+        return model.commits[clamped].short
+    }
+
     public var selectedFile: ModelFile? {
         guard let selectedPath, let model else { return nil }
         return model.file(atPath: selectedPath)
@@ -319,6 +338,7 @@ public final class AppState {
             strataLayout: strataLayout,
             viewMode: viewMode,
             commitIndex: commitIndex,
+            compareBaseIndex: compareBaseIndex,
             lens: lens,
             focusPath: focusPath,
             selectedPath: selectedPath,
@@ -462,6 +482,7 @@ public final class AppState {
                 self.activeStepIndex = 0
 
                 self.commitIndex = builtModel.defaultCommitIndex()
+                self.compareBaseIndex = nil
                 if preserveNavigation {
                     self.focusPath = builtModel.folders.contains(previousFocus) ? previousFocus : ""
                     if let prev = previousSelection, builtModel.file(atPath: prev) != nil {
@@ -956,6 +977,7 @@ public final class AppState {
                 self.activeGuideStates = []
                 self.activeStepIndex = 0
                 self.commitIndex = builtModel.defaultCommitIndex()
+                self.compareBaseIndex = nil
                 self.focusPath = ""
                 self.selectedPath = nil
                 self.blastDepth = .one
@@ -999,6 +1021,7 @@ public final class AppState {
         isBlastActive = false
         showCycles = false
         mutedAuthors = []
+        compareBaseIndex = nil
         activeGuideID = nil
         activeGuideStates = []
         activeStepIndex = 0
@@ -1149,6 +1172,37 @@ public final class AppState {
         guard let model else { return }
         let upper = maxTimelineIndex(for: model)
         commitIndex = max(0, min(upper, index))
+    }
+
+    public func pinCompareBase(at index: Int? = nil) {
+        guard let model else { return }
+        stopPlayback()
+        let target = index ?? commitIndex
+        compareBaseIndex = max(0, min(model.commitCount, target))
+    }
+
+    public func clearCompareBase() {
+        compareBaseIndex = nil
+    }
+
+    public func toggleCompareBase() {
+        if compareBaseIndex != nil {
+            clearCompareBase()
+        } else {
+            pinCompareBase()
+        }
+    }
+
+    public func compareWholePR() {
+        guard let model, model.document.pull != nil, model.commitCount > 0 else { return }
+        stopPlayback()
+        let targetB = model.commitCount > 1 ? model.commitCount - 1 : model.commitCount
+        if compareBaseIndex == 0 && commitIndex == targetB {
+            clearCompareBase()
+        } else {
+            compareBaseIndex = 0
+            commitIndex = targetB
+        }
     }
 
     public func togglePlay() {

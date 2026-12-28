@@ -507,6 +507,98 @@ export function locAt(f, k, count) {
   return f.binary ? 1 : loc
 }
 
+export function computeRangeDelta(model, fromIndex, toIndex) {
+  const count = model.count
+  const clamp = (n) => Math.max(0, Math.min(count, Math.trunc(Number.isFinite(n) ? n : 0)))
+  let a = clamp(fromIndex)
+  let b = clamp(toIndex)
+  if (a > b) [a, b] = [b, a]
+
+  const includeWorktree = b === count && a < count
+  const maxCommit = Math.min(b, count - 1)
+  const byFile = new Map()
+  const files = []
+  const summary = {
+    added: 0,
+    deleted: 0,
+    grew: 0,
+    shrank: 0,
+    modified: 0,
+    unchanged: 0,
+    absent: 0,
+    changed: 0,
+    totalDeltaLoc: 0,
+    totalAddedLines: 0,
+    totalDeletedLines: 0,
+  }
+
+  for (const f of model.files) {
+    // Untracked files with no commit events exist only in the working tree even when history is truncated.
+    const untrackedOnly = !!f.cur && f.cur.status === 'untracked' && f.events.length === 0
+    const existsA = a < count && untrackedOnly ? false : existsAt(f, a, count)
+    const existsB = b < count && untrackedOnly ? false : existsAt(f, b, count)
+    const locA = existsA ? locAt(f, a, count) : 0
+    const locB = existsB ? locAt(f, b, count) : 0
+    const deltaLoc = locB - locA
+
+    let addedLines = 0
+    let deletedLines = 0
+    const touchingSet = new Set()
+    if (a < b) {
+      for (const ev of f.events) {
+        if (ev.commit > a && ev.commit <= maxCommit) {
+          addedLines += ev.add
+          deletedLines += ev.del
+          touchingSet.add(ev.commit)
+        }
+      }
+    }
+    const touchingCommits = [...touchingSet].sort((x, y) => x - y)
+    const dirtyInWorktree = includeWorktree && !!f.cur && f.cur.status !== 'clean'
+    const touched = touchingCommits.length > 0 || dirtyInWorktree
+
+    let status
+    if (!existsA && !existsB) {
+      status = 'absent'
+    } else if (!existsA && existsB) {
+      status = 'added'
+    } else if (existsA && !existsB) {
+      status = 'deleted'
+    } else if (!touched) {
+      status = 'unchanged'
+    } else if (locB > locA) {
+      status = 'grew'
+    } else if (locB < locA) {
+      status = 'shrank'
+    } else {
+      status = 'modified'
+    }
+
+    const entry = {
+      file: f,
+      path: f.path,
+      status,
+      locA,
+      locB,
+      deltaLoc,
+      addedLines,
+      deletedLines,
+      touchingCommits,
+      dirtyInWorktree,
+    }
+    files.push(entry)
+    byFile.set(f, entry)
+
+    summary[status]++
+    if (status !== 'unchanged' && status !== 'absent') summary.changed++
+    summary.totalDeltaLoc += deltaLoc
+    summary.totalAddedLines += addedLines
+    summary.totalDeletedLines += deletedLines
+  }
+
+  return { fromIndex: a, toIndex: b, files, byFile, summary }
+}
+
 function weight(f) {
   return Math.pow(Math.max(f.maxLoc, 8), 0.7)
 }

@@ -9,8 +9,11 @@
   --cm-hover-bg: light-dark(rgba(17, 17, 17, 0.06), rgba(248, 248, 248, 0.08));
   --cm-sel-bg: light-dark(rgba(255, 107, 107, 0.18), rgba(255, 107, 107, 0.24));
   --cm-add: light-dark(#0f6b5c, #4ecdc4);
+  --cm-grew: light-dark(#2b6e2f, #7bc96f);
+  --cm-shrank: light-dark(#b44b19, #f28f52);
   --cm-mod: light-dark(#8a5a00, #ffe66d);
   --cm-del: var(--jrl-color-danger);
+  --cm-range-bg: light-dark(rgba(78, 205, 196, 0.24), rgba(78, 205, 196, 0.2));
   --cm-add-bg: light-dark(rgba(78, 205, 196, 0.22), rgba(78, 205, 196, 0.16));
   --cm-mod-bg: light-dark(rgba(255, 230, 109, 0.36), rgba(255, 230, 109, 0.15));
   --cm-del-bg: light-dark(rgba(200, 30, 30, 0.11), rgba(248, 113, 113, 0.16));
@@ -542,6 +545,16 @@ body.panel-open #hud-camera {
   font-weight: 600;
 }
 
+.grew {
+  color: var(--cm-grew);
+  font-weight: 600;
+}
+
+.shrank {
+  color: var(--cm-shrank);
+  font-weight: 600;
+}
+
 .mod {
   color: var(--cm-mod);
   font-weight: 600;
@@ -679,6 +692,11 @@ body.panel-open #hud-camera {
   font-weight: 600;
 }
 
+#hud-legend i.ghost {
+  background: transparent;
+  border: 2px dashed currentColor;
+}
+
 #hud-timeline {
   position: fixed;
   left: 16px;
@@ -686,7 +704,7 @@ body.panel-open #hud-camera {
   bottom: 14px;
   height: 60px;
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
   background: var(--cm-surface-glass);
   border: var(--jrl-border-base) solid var(--jrl-color-border);
@@ -700,18 +718,110 @@ body.panel-open #hud-timeline {
   right: calc(var(--panel-w) + 16px);
 }
 
+#compare-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+#compare-controls .chip {
+  padding: 4px 7px;
+  font-size: 10px;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+#pin-base.active {
+  background: var(--jrl-color-accent-2);
+  color: var(--jrl-color-on-accent);
+}
+
+#whole-pr.active {
+  background: var(--jrl-color-accent-3);
+  color: var(--jrl-color-on-accent);
+}
+
 #timeline-track {
   position: relative;
   flex: 1;
+  min-width: 100px;
   height: 100%;
   display: flex;
   align-items: center;
 }
 
+#range-highlight {
+  position: absolute;
+  top: 50%;
+  height: 8px;
+  transform: translateY(-50%);
+  background: var(--cm-range-bg);
+  border: 1px solid var(--jrl-color-border);
+  pointer-events: none;
+  z-index: 0;
+}
+
+#pin-marker {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  transform: translateX(-1px);
+  background: var(--jrl-color-accent-2);
+  border: 1px solid var(--jrl-color-border);
+  pointer-events: none;
+  z-index: 2;
+}
+
+#pin-marker::after {
+  content: 'A';
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--jrl-font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--jrl-color-on-accent);
+  background: var(--jrl-color-accent-2);
+  border: 1px solid var(--jrl-color-border);
+  padding: 0 3px;
+  line-height: 1.1;
+}
+
 #timeline {
+  position: relative;
+  z-index: 1;
   width: 100%;
   accent-color: var(--jrl-color-accent);
   cursor: pointer;
+}
+
+#range-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  background: var(--jrl-color-bg);
+  border: var(--jrl-border-base) solid var(--jrl-color-border);
+  border-radius: var(--jrl-radius-ui);
+  padding: 2px 4px 2px 8px;
+  font-family: var(--jrl-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#range-label {
+  color: var(--jrl-color-accent-text);
+}
+
+#clear-compare {
+  padding: 1px 5px;
+  font-size: 10px;
+  box-shadow: none;
+  border-width: 1px;
 }
 
 #ticks {
@@ -1214,6 +1324,91 @@ body.panel-open #hud-timeline {
 .own-row.muted .nm {
   text-decoration: line-through;
   color: var(--cm-del);
+}
+
+#panel-delta {
+  padding: 8px 12px;
+  border-bottom: var(--jrl-border-base) solid var(--jrl-color-border);
+  background: var(--cm-range-bg);
+  font-family: var(--jrl-font-mono);
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.delta-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.delta-range b {
+  color: var(--jrl-color-accent-text);
+}
+
+.delta-pill {
+  background: var(--jrl-color-surface);
+  border: 1px solid var(--jrl-color-border);
+  border-radius: var(--jrl-radius-ui);
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.delta-commits {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.delta-commit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: var(--jrl-color-surface);
+  color: var(--jrl-color-text);
+  border: 1px solid var(--jrl-color-border-subtle);
+  border-radius: var(--jrl-radius-ui);
+  padding: 3px 7px;
+  font-family: var(--jrl-font-mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.delta-commit:hover {
+  background: var(--cm-hover-bg);
+  border-color: var(--jrl-color-border);
+}
+
+.delta-commit .sha {
+  color: var(--jrl-color-accent-text);
+  font-weight: 600;
+  flex: none;
+}
+
+.delta-commit .sub {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delta-commit .dl {
+  flex: none;
+}
+
+.delta-empty {
+  font-size: 10px;
+}
+
+.list-row.in-range {
+  border-left: 3px solid var(--jrl-color-accent-2);
 }
 #panel-tabs {
   display: flex;
@@ -2242,12 +2437,28 @@ body.panel-open #guide {
     right: 8px;
     bottom: calc(8px + var(--safe-b));
     height: 52px;
-    gap: 8px;
+    gap: 6px;
     padding: 4px 8px;
   }
 
+  #compare-controls .chip {
+    min-height: 32px;
+    padding: 2px 6px;
+    font-size: 10px;
+  }
+
+  #range-badge {
+    font-size: 9px;
+    padding: 2px 3px 2px 5px;
+  }
+
+  #clear-compare {
+    min-height: 24px;
+    padding: 0 5px;
+  }
+
   #play {
-    min-width: 44px;
+    min-width: 40px;
   }
 
   #timeline {
@@ -2590,6 +2801,11 @@ body.panel-open #guide {
 #up-button[hidden],
 #hud-dock [hidden],
 #hud-views [hidden],
+#hud-timeline [hidden],
+#compare-controls [hidden],
+#timeline-track [hidden],
+#range-badge[hidden],
+#panel-delta[hidden],
 #panel-tabs [hidden],
 #panel-ownership[hidden],
 .md-b[hidden] {

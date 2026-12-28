@@ -94,6 +94,9 @@ public struct ScenePalette: Sendable, Equatable {
     public let graphEdgeHot: RGBColor
     public let graphEdgeHotTo: RGBColor
     public let stateColors: [FileState: RGBColor]
+    public let deltaColors: [RangeDeltaStatus: RGBColor]
+    public let deltaCapGrew: RGBColor
+    public let deltaCapShrank: RGBColor
     public let churnStops: [RGBColor]
     public let ageStops: [RGBColor]
     public let busFactorStops: [RGBColor]
@@ -105,6 +108,10 @@ public struct ScenePalette: Sendable, Equatable {
 
     public func stateColor(for state: FileState) -> RGBColor {
         stateColors[state] ?? cleanFill
+    }
+
+    public func deltaColor(for status: RangeDeltaStatus) -> RGBColor {
+        deltaColors[status] ?? cleanFill
     }
 
     public func langColor(for lang: String) -> RGBColor {
@@ -186,6 +193,17 @@ public enum ThemePalette: Sendable {
             .clean: RGBColor(hex: 0xFFFFFF),
             .gone: RGBColor(hex: 0xDCDCDC),
         ],
+        deltaColors: [
+            .added: RGBColor(hex: 0x4ECDC4),
+            .deleted: RGBColor(hex: 0xC81E1E),
+            .grew: RGBColor(hex: 0x7BC96F),
+            .shrank: RGBColor(hex: 0xF28F52),
+            .modified: RGBColor(hex: 0xFFE66D),
+            .unchanged: RGBColor(hex: 0xFFFFFF),
+            .absent: RGBColor(hex: 0xDCDCDC),
+        ],
+        deltaCapGrew: RGBColor(hex: 0x14706A),
+        deltaCapShrank: RGBColor(hex: 0xC81E1E),
         churnStops: [
             RGBColor(hex: 0xE8E8E8),
             RGBColor(hex: 0x7FE0D9),
@@ -293,6 +311,17 @@ public enum ThemePalette: Sendable {
             .clean: RGBColor(hex: 0x1B1B1B),
             .gone: RGBColor(hex: 0x111111),
         ],
+        deltaColors: [
+            .added: RGBColor(hex: 0x4ECDC4),
+            .deleted: RGBColor(hex: 0xFF6B6B),
+            .grew: RGBColor(hex: 0x7BC96F),
+            .shrank: RGBColor(hex: 0xF28F52),
+            .modified: RGBColor(hex: 0xFFE66D),
+            .unchanged: RGBColor(hex: 0x1B1B1B),
+            .absent: RGBColor(hex: 0x111111),
+        ],
+        deltaCapGrew: RGBColor(hex: 0x4ECDC4),
+        deltaCapShrank: RGBColor(hex: 0xFF6B6B),
         churnStops: [
             RGBColor(hex: 0x242424),
             RGBColor(hex: 0x14706A),

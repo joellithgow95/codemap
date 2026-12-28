@@ -233,10 +233,16 @@ struct FolderTreeSidebar: View {
     // MARK: - Filter Controls
 
     private var filterControls: some View {
-        VStack(spacing: 6) {
+        let rangeDelta = state.activeRangeDelta
+        return VStack(spacing: 6) {
             HStack(spacing: 4) {
-                let changedCount = changedFileIndices().count
-                let totalCount = state.model?.files.count ?? 0
+                let changedCount = changedFileIndices(rangeDelta: rangeDelta).count
+                let totalCount: Int = {
+                    if let rangeDelta {
+                        return rangeDelta.files.filter { $0.status != .absent }.count
+                    }
+                    return state.model?.files.count ?? 0
+                }()
 
                 JRLSegmentedChipButton(
                     title: "Changed (\(changedCount))",
@@ -288,8 +294,15 @@ struct FolderTreeSidebar: View {
 
     // MARK: - Flattened File Tree
 
-    private func changedFileIndices() -> Set<Int> {
+    private func changedFileIndices(rangeDelta: RangeDelta? = nil) -> Set<Int> {
         guard let model = state.model else { return [] }
+        if let rangeDelta {
+            var result = Set<Int>()
+            for fd in rangeDelta.files where fd.status.isChanged {
+                result.insert(fd.fileIndex)
+            }
+            return result
+        }
         let k = state.commitIndex
         var result = Set<Int>()
         for file in model.files {
@@ -303,6 +316,7 @@ struct FolderTreeSidebar: View {
 
     private func flattenRows(
         model: CodeMapModel,
+        rangeDelta: RangeDelta?,
         visibleIndices: Set<Int>,
         forceExpand: Bool
     ) -> [FlatTreeRow] {
@@ -313,11 +327,20 @@ struct FolderTreeSidebar: View {
             var counts = FolderCounts()
             for idx in dir.fileIndices {
                 if visibleIndices.contains(idx) { hasVisible = true }
-                switch model.stateAt(fileIndex: idx, commit: k) {
-                case .added, .untracked: counts.added += 1
-                case .modified, .staged: counts.modified += 1
-                case .deleted: counts.deleted += 1
-                case .clean, .gone: break
+                if let rangeDelta, let fd = rangeDelta.fileDelta(at: idx) {
+                    switch fd.status {
+                    case .added: counts.added += 1
+                    case .grew, .shrank, .modified: counts.modified += 1
+                    case .deleted: counts.deleted += 1
+                    case .unchanged, .absent: break
+                    }
+                } else {
+                    switch model.stateAt(fileIndex: idx, commit: k) {
+                    case .added, .untracked: counts.added += 1
+                    case .modified, .staged: counts.modified += 1
+                    case .deleted: counts.deleted += 1
+                    case .clean, .gone: break
+                    }
                 }
             }
             for child in dir.children {
@@ -354,11 +377,18 @@ struct FolderTreeSidebar: View {
     private var treeScrollView: some View {
         Group {
             if let model = state.model {
-                let changedSet = changedFileIndices()
+                let rangeDelta = state.activeRangeDelta
+                let changedSet = changedFileIndices(rangeDelta: rangeDelta)
                 let query = state.treeFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let visibleFiles = visibleFileIndices(model: model, changedSet: changedSet, query: query)
+                let visibleFiles = visibleFileIndices(
+                    model: model,
+                    rangeDelta: rangeDelta,
+                    changedSet: changedSet,
+                    query: query
+                )
                 let rows = flattenRows(
                     model: model,
+                    rangeDelta: rangeDelta,
                     visibleIndices: visibleFiles,
                     forceExpand: !query.isEmpty || state.changedOnlyTree
                 )
@@ -367,7 +397,7 @@ struct FolderTreeSidebar: View {
                     VStack(spacing: 8) {
                         Text(
                             verbatim: state.changedOnlyTree && query.isEmpty
-                                ? "No changed files at this step"
+                                ? (rangeDelta != nil ? "No changed files in range" : "No changed files at this step")
                                 : "No files match filter"
                         )
                         .font(.caption)
@@ -390,7 +420,13 @@ struct FolderTreeSidebar: View {
                                 case .folder(let dir, let counts, let isExpanded):
                                     folderRow(dir: dir, counts: counts, isExpanded: isExpanded)
                                 case .file(let file, let depth):
-                                    fileRow(file: file, depth: depth, model: model, palette: palette)
+                                    fileRow(
+                                        file: file,
+                                        depth: depth,
+                                        model: model,
+                                        rangeDelta: rangeDelta,
+                                        palette: palette
+                                    )
                                 }
                             }
                         }
@@ -445,18 +481,38 @@ struct FolderTreeSidebar: View {
         .padding(.leading, CGFloat(max(0, dir.depth - 1)) * 12)
     }
 
-    private func fileRow(file: ModelFile, depth: Int, model: CodeMapModel, palette: ScenePalette) -> some View {
+    private func fileRow(
+        file: ModelFile,
+        depth: Int,
+        model: CodeMapModel,
+        rangeDelta: RangeDelta?,
+        palette: ScenePalette
+    ) -> some View {
         let isSelected = state.selectedPath == file.path
-        let fileState = model.stateAt(fileIndex: file.index, commit: state.commitIndex)
-        let dotColor = palette.stateColor(for: fileState).displayColor
+        let fileDelta = rangeDelta?.fileDelta(at: file.index)
+        let dotColor: Color
+        let isDeletedGhost: Bool
+        if let fileDelta {
+            dotColor = palette.deltaColor(for: fileDelta.status).displayColor
+            isDeletedGhost = fileDelta.status == .deleted
+        } else {
+            let fileState = model.stateAt(fileIndex: file.index, commit: state.commitIndex)
+            dotColor = palette.stateColor(for: fileState).displayColor
+            isDeletedGhost = false
+        }
 
         return Button {
             state.selectFile(file.path, frame: true)
         } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(dotColor)
-                    .overlay(Circle().strokeBorder(JRLColor.border.opacity(0.6), lineWidth: 0.75))
+                    .fill(isDeletedGhost ? Color.clear : dotColor)
+                    .overlay(
+                        Circle().strokeBorder(
+                            isDeletedGhost ? dotColor : JRLColor.border.opacity(0.6),
+                            lineWidth: isDeletedGhost ? 1.4 : 0.75
+                        )
+                    )
                     .frame(width: 7, height: 7)
                 Text(verbatim: file.name)
                     .font(.system(.caption, design: .monospaced))
@@ -464,7 +520,7 @@ struct FolderTreeSidebar: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                fileMetric(file: file, model: model, isSelected: isSelected)
+                fileMetric(file: file, model: model, fileDelta: fileDelta, isSelected: isSelected)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -499,8 +555,44 @@ struct FolderTreeSidebar: View {
     }
 
     @ViewBuilder
-    private func fileMetric(file: ModelFile, model: CodeMapModel, isSelected: Bool) -> some View {
-        if !state.isWorkingTree, let event = file.events.first(where: { $0.commit == state.commitIndex }) {
+    private func fileMetric(
+        file: ModelFile,
+        model: CodeMapModel,
+        fileDelta: FileRangeDelta?,
+        isSelected: Bool
+    ) -> some View {
+        if let fileDelta {
+            if fileDelta.addedLines > 0 || fileDelta.deletedLines > 0 {
+                HStack(spacing: 3) {
+                    if fileDelta.addedLines > 0 {
+                        Text(verbatim: "+\(fileDelta.addedLines)")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(isSelected ? JRLColor.onAccent : JRLColor.focus)
+                    }
+                    if fileDelta.deletedLines > 0 {
+                        Text(verbatim: "-\(fileDelta.deletedLines)")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(isSelected ? JRLColor.onAccent : JRLColor.danger)
+                    }
+                }
+            } else if fileDelta.deltaLoc != 0 {
+                Text(verbatim: formatSignedDelta(fileDelta.deltaLoc))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(
+                        isSelected
+                            ? JRLColor.onAccent
+                            : (fileDelta.deltaLoc > 0 ? JRLColor.focus : JRLColor.danger)
+                    )
+            } else if fileDelta.dirtyInWorktree {
+                Text(verbatim: "WT")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isSelected ? JRLColor.onAccent : JRLColor.accentText)
+            } else {
+                Text(verbatim: "\(fileDelta.locB)")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(isSelected ? JRLColor.onAccent.opacity(0.85) : JRLColor.textMuted)
+            }
+        } else if !state.isWorkingTree, let event = file.events.first(where: { $0.commit == state.commitIndex }) {
             HStack(spacing: 3) {
                 if event.add > 0 {
                     Text(verbatim: "+\(event.add)")
@@ -523,11 +615,15 @@ struct FolderTreeSidebar: View {
 
     private func visibleFileIndices(
         model: CodeMapModel,
+        rangeDelta: RangeDelta?,
         changedSet: Set<Int>,
         query: String
     ) -> Set<Int> {
         var result = Set<Int>()
         for file in model.files {
+            if let rangeDelta, let fd = rangeDelta.fileDelta(at: file.index), fd.status == .absent {
+                continue
+            }
             if state.changedOnlyTree && !changedSet.contains(file.index) {
                 continue
             }

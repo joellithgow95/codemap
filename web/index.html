@@ -77,9 +77,19 @@
 
   <footer id="hud-timeline">
     <button id="play" class="chip">▶</button>
+    <div id="compare-controls">
+      <button id="pin-base" class="chip" title="Pin current stop as compare base A (P)">PIN A <kbd>P</kbd></button>
+      <button id="whole-pr" class="chip" hidden title="Compare the PR's full commit range">WHOLE PR</button>
+    </div>
     <div id="timeline-track">
+      <div id="range-highlight" hidden></div>
+      <div id="pin-marker" hidden></div>
       <input id="timeline" type="range" min="0" value="0" step="1" />
       <div id="ticks"></div>
+    </div>
+    <div id="range-badge" hidden>
+      <span id="range-label"></span>
+      <button id="clear-compare" class="chip" title="Exit range compare mode">✕</button>
     </div>
     <div id="commit-info"></div>
   </footer>
@@ -115,6 +125,7 @@
       <button id="panel-close" class="chip">✕</button>
     </div>
     <div id="panel-meta"></div>
+    <div id="panel-delta" hidden></div>
     <div id="panel-ownership" hidden></div>
     <div id="panel-blast"></div>
     <details id="panel-coupling">
@@ -213,6 +224,7 @@
           <table class="keys">
             <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>step commit</td></tr>
             <tr><td><kbd>Space</kbd></td><td>play history</td></tr>
+            <tr><td><kbd>P</kbd></td><td>pin / clear compare base A</td></tr>
           </table>
           <h2>Focus</h2>
           <table class="keys">

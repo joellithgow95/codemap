@@ -118,3 +118,32 @@ func stateBadgeStyle(for state: FileState) -> (label: String, fill: Color, fg: C
         return ("GONE", JRLColor.bg, JRLColor.textMuted, JRLColor.borderSubtle)
     }
 }
+
+func rangeDeltaBadgeStyle(
+    for status: RangeDeltaStatus,
+    scheme: ResolvedScheme
+) -> (label: String, fill: Color, fg: Color, border: Color) {
+    let palette = ThemePalette.palette(for: scheme)
+    switch status {
+    case .added:
+        return ("ADDED", palette.deltaColor(for: .added).displayColor, JRLColor.onAccent, JRLColor.border)
+    case .deleted:
+        return ("DELETED", JRLColor.danger, JRLColor.surface, JRLColor.border)
+    case .grew:
+        return ("GREW", palette.deltaColor(for: .grew).displayColor, JRLColor.onAccent, JRLColor.border)
+    case .shrank:
+        return ("SHRANK", palette.deltaColor(for: .shrank).displayColor, JRLColor.onAccent, JRLColor.border)
+    case .modified:
+        return ("MODIFIED", palette.deltaColor(for: .modified).displayColor, JRLColor.onAccent, JRLColor.border)
+    case .unchanged:
+        return ("UNCHANGED", JRLColor.bg, JRLColor.textMuted, JRLColor.borderSubtle)
+    case .absent:
+        return ("ABSENT", JRLColor.bg, JRLColor.textMuted, JRLColor.borderSubtle)
+    }
+}
+
+func formatSignedDelta(_ value: Int) -> String {
+    if value > 0 { return "+\(value)" }
+    if value < 0 { return "-\(abs(value))" }
+    return "±0"
+}

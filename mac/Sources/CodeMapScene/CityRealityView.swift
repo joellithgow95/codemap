@@ -426,9 +426,12 @@ private struct HoverTooltipOverlay: View {
         let muted = isDark ? Color(white: 0.62) : Color(white: 0.36)
         let border = isDark ? Color(white: 0.94) : Color(white: 0.07)
         let shadow = isDark ? palette.beam.swiftUIColor : Color(white: 0.07)
-        let stateColor = palette.stateColor(for: info.state).swiftUIColor
+        let swatchColor: Color = info.deltaStatus.map { palette.deltaColor(for: $0).swiftUIColor }
+            ?? palette.stateColor(for: info.state).swiftUIColor
+        let statusLabel: String = info.deltaStatus?.rawValue.uppercased()
+            ?? info.state.rawValue.uppercased()
 
-        let tooltipWidth: CGFloat = 260
+        let tooltipWidth: CGFloat = 270
         let tooltipHeight: CGFloat = 68
         let offsetX: CGFloat = (info.screenPoint.x + 16 + tooltipWidth > viewportSize.width - 12)
             ? -(tooltipWidth + 14)
@@ -449,10 +452,13 @@ private struct HoverTooltipOverlay: View {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 1.5)
-                        .fill(stateColor)
+                        .fill(info.deltaStatus == .deleted ? Color.clear : swatchColor)
                         .frame(width: 8, height: 8)
-                        .overlay(RoundedRectangle(cornerRadius: 1.5).strokeBorder(border, lineWidth: 0.8))
-                    Text(verbatim: info.state.rawValue.uppercased())
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .strokeBorder(info.deltaStatus == .deleted ? swatchColor : border, lineWidth: info.deltaStatus == .deleted ? 1.4 : 0.8)
+                        )
+                    Text(verbatim: statusLabel)
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(fg)
                 }
@@ -461,11 +467,24 @@ private struct HoverTooltipOverlay: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(muted)
 
-                Text(verbatim: "\(info.loc) loc")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(muted)
+                if let locA = info.locA, let deltaLoc = info.deltaLoc {
+                    let sign = deltaLoc > 0 ? "+\(deltaLoc)" : (deltaLoc < 0 ? "-\(abs(deltaLoc))" : "±0")
+                    Text(verbatim: "\(locA)→\(info.loc) (\(sign))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(muted)
+                } else {
+                    Text(verbatim: "\(info.loc) loc")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(muted)
+                }
 
-                if info.commitCount > 0 {
+                if let touches = info.touchingCommitCount {
+                    if touches > 0 {
+                        Text(verbatim: "\(touches)c")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(muted)
+                    }
+                } else if info.commitCount > 0 {
                     Text(verbatim: "\(info.commitCount)c")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(muted)

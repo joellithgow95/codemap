@@ -12,6 +12,12 @@ struct InspectorPanelView: View {
         if let model = state.model, let file = state.selectedFile {
             VStack(spacing: 0) {
                 inspectorHeader(model: model, file: file)
+                if let rangeDelta = state.activeRangeDelta,
+                   let fileDelta = rangeDelta.fileDelta(at: file.index)
+                {
+                    Divider().overlay(JRLColor.borderSubtle)
+                    rangeDeltaBanner(model: model, file: file, rangeDelta: rangeDelta, fileDelta: fileDelta)
+                }
                 ownershipBreakdownStrip(model: model, file: file)
                 Divider().overlay(JRLColor.borderSubtle)
                 blastRadiusBar(model: model, file: file)
@@ -50,8 +56,14 @@ struct InspectorPanelView: View {
     // MARK: - Header
 
     private func inspectorHeader(model: CodeMapModel, file: ModelFile) -> some View {
-        let fileState = model.stateAt(fileIndex: file.index, commit: state.commitIndex)
-        let statusStyle = stateBadgeStyle(for: fileState)
+        let fileDelta = state.activeRangeDelta?.fileDelta(at: file.index)
+        let statusStyle: (label: String, fill: Color, fg: Color, border: Color)
+        if let fileDelta {
+            statusStyle = rangeDeltaBadgeStyle(for: fileDelta.status, scheme: state.resolvedScheme)
+        } else {
+            let fileState = model.stateAt(fileIndex: file.index, commit: state.commitIndex)
+            statusStyle = stateBadgeStyle(for: fileState)
+        }
         let langColor = ThemePalette.palette(for: state.resolvedScheme)
             .langColor(for: file.lang)
             .displayColor
@@ -426,6 +438,108 @@ struct InspectorPanelView: View {
         .padding(.vertical, 7)
         .background(JRLColor.bg.opacity(0.75))
     }
+
+    // MARK: - Range Delta Summary Banner
+
+    private func rangeDeltaBanner(
+        model: CodeMapModel,
+        file: ModelFile,
+        rangeDelta: RangeDelta,
+        fileDelta: FileRangeDelta
+    ) -> some View {
+        let shortA = state.shortLabel(forTimelineIndex: rangeDelta.fromIndex)
+        let shortB = state.shortLabel(forTimelineIndex: rangeDelta.toIndex)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(verbatim: "\(shortA) → \(shortB)")
+                    .font(.system(.caption, design: .monospaced).weight(.bold))
+                    .foregroundStyle(JRLColor.accentText)
+
+                Text(verbatim: "\(fileDelta.locA) → \(fileDelta.locB) LOC (\(formatSignedDelta(fileDelta.deltaLoc)))")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(JRLColor.text)
+
+                Spacer()
+
+                Text(verbatim: "+\(fileDelta.addedLines)")
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .foregroundStyle(JRLColor.focus)
+                Text(verbatim: "-\(fileDelta.deletedLines)")
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .foregroundStyle(JRLColor.danger)
+            }
+
+            if fileDelta.touchingCommits.isEmpty && !fileDelta.dirtyInWorktree {
+                Text(verbatim: "No commits touched this file in range.")
+                    .font(.caption2)
+                    .foregroundStyle(JRLColor.textMuted)
+            } else {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(fileDelta.touchingCommits, id: \.self) { idx in
+                            let commit = model.commits[idx]
+                            let ev = file.events.first(where: { $0.commit == idx })
+                            Button {
+                                state.inspectorTab = .history
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(verbatim: commit.short)
+                                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                        .foregroundStyle(JRLColor.accentText)
+                                    Text(verbatim: commit.subject)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(JRLColor.text)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer(minLength: 4)
+                                    if let ev {
+                                        Text(verbatim: "+\(ev.add) -\(ev.del)")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(JRLColor.textMuted)
+                                    }
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(JRLColor.surface, in: RoundedRectangle(cornerRadius: 4))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if fileDelta.dirtyInWorktree {
+                            HStack(spacing: 6) {
+                                Text(verbatim: "WT")
+                                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                    .foregroundStyle(JRLColor.accentText)
+                                Text(verbatim: "Uncommitted (\(file.cur?.status ?? "modified"))")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(JRLColor.text)
+                                Spacer()
+                                Text(verbatim: "\(file.cur?.dirtyLines.count ?? 0)L")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(JRLColor.textMuted)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(JRLColor.surface, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .strokeBorder(JRLColor.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 96)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(JRLColor.accent2.opacity(0.14))
+    }
     // MARK: - Tab Bar
 
     private var tabBar: some View {
@@ -757,11 +871,14 @@ struct InspectorPanelView: View {
         if file.events.isEmpty {
             emptyContent("No commits recorded for this file in the scanned window.")
         } else {
+            let activeRange = state.activeRangeDelta
+            let maxRangeCommit = activeRange.map { min($0.toIndex, model.commitCount - 1) } ?? -1
             ScrollView {
                 LazyVStack(spacing: 6) {
                     ForEach(Array(file.events.reversed().enumerated()), id: \.offset) { _, event in
                         let commit = model.commits[event.commit]
                         let isCurrent = !state.isWorkingTree && state.commitIndex == event.commit
+                        let isInRange = activeRange.map { event.commit > $0.fromIndex && event.commit <= maxRangeCommit } ?? false
                         Button {
                             state.stopPlayback()
                             state.setCommitIndex(event.commit)
@@ -770,10 +887,18 @@ struct InspectorPanelView: View {
                                 HStack(spacing: 6) {
                                     JRLBadge(
                                         text: commit.short,
-                                        fill: isCurrent ? JRLColor.accent : JRLColor.bg,
-                                        foreground: isCurrent ? JRLColor.onAccent : JRLColor.accentText,
-                                        border: isCurrent ? JRLColor.border : JRLColor.borderSubtle
+                                        fill: isCurrent ? JRLColor.accent : (isInRange ? JRLColor.accent2 : JRLColor.bg),
+                                        foreground: (isCurrent || isInRange) ? JRLColor.onAccent : JRLColor.accentText,
+                                        border: (isCurrent || isInRange) ? JRLColor.border : JRLColor.borderSubtle
                                     )
+                                    if isInRange {
+                                        JRLBadge(
+                                            text: "IN RANGE",
+                                            fill: JRLColor.bg,
+                                            foreground: JRLColor.accentText,
+                                            border: JRLColor.borderSubtle
+                                        )
+                                    }
                                     Text(verbatim: DateFormatting.shortDate(from: commit.date))
                                         .font(.system(.caption2, design: .monospaced))
                                         .foregroundStyle(JRLColor.textMuted)
@@ -801,12 +926,17 @@ struct InspectorPanelView: View {
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                isCurrent ? JRLColor.accent.opacity(0.12) : JRLColor.surface,
+                                isCurrent
+                                    ? JRLColor.accent.opacity(0.12)
+                                    : (isInRange ? JRLColor.accent2.opacity(0.12) : JRLColor.surface),
                                 in: RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: JRLDesktopMetrics.cornerRadius)
-                                    .strokeBorder(isCurrent ? JRLColor.border : JRLColor.borderSubtle, lineWidth: isCurrent ? 1.5 : 1)
+                                    .strokeBorder(
+                                        (isCurrent || isInRange) ? JRLColor.border : JRLColor.borderSubtle,
+                                        lineWidth: (isCurrent || isInRange) ? 1.5 : 1
+                                    )
                             )
                         }
                         .buttonStyle(.plain)

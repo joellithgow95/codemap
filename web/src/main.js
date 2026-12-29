@@ -1460,7 +1460,6 @@ function renderCyclesPanel() {
       if (target) select(target, { focus: true })
     }
   })
->>>>>>> 7ef01c8 (feat: add transitive blast radius and import cycle detection)
 }
 
 function fmtTooltip(file) {

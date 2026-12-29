@@ -414,7 +414,6 @@ struct TimelineBarView: View {
                         .lineLimit(1)
                 }
             }
->>>>>>> 82e8bbe (feat: add ownership, bus factor, and offboarding simulation lenses)
         }
     }
 

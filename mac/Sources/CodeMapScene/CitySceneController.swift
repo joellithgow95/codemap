@@ -1127,8 +1127,8 @@ final class CitySceneController {
 
             let overlayOpacity: Float = isOverlayMuted ? Self.overlayDimOpacity : 1.0
             let offboardOpacity: Float = offboardDim ? Self.offboardingDimOpacity : 1.0
-            let combinedGhost = focusOpacity * spotOpacity * overlayOpacity * offboardOpacity
-            let fillOpacity: Float = isDimmed ? (0.96 * combinedGhost) : 1.0
+            let finalGhost = combinedGhost * overlayOpacity * offboardOpacity
+            let fillOpacity: Float = isDimmed ? (0.96 * finalGhost) : 1.0
 
             towerSlots[slotIdx].fillEntity.model?.materials = [
                 materials.matte(color: fillColor, opacity: fillOpacity)
@@ -1141,7 +1141,7 @@ final class CitySceneController {
             } else {
                 edgeColor = (isLit || isSpotlit || isSelected || isOverlayHit) ? palette.activeEdge : palette.cleanEdge
             }
-            let edgeOpacity = (isLit || isSpotlit || isSelected || isOverlayHit ? 1.0 : 0.72) * combinedGhost
+            let edgeOpacity = (isLit || isSpotlit || isSelected || isOverlayHit ? 1.0 : 0.72) * finalGhost
             towerSlots[slotIdx].normalEdgeColor = edgeColor
             towerSlots[slotIdx].normalEdgeOpacity = edgeOpacity
             towerSlots[slotIdx].normalEdgeVisible = shouldShowEdge

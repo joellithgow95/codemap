@@ -482,7 +482,6 @@ export function offboardingImpact(file, mutedAuthors) {
   lostShare = Math.min(1, Math.max(0, lostShare))
   const primaryMuted = file.ownership.primaryAuthor !== null && mutedAuthors.has(file.ownership.primaryAuthor)
   return { lostShare, exposed: lostShare >= 0.5 || primaryMuted }
->>>>>>> 82e8bbe (feat: add ownership, bus factor, and offboarding simulation lenses)
 }
 
 export function existsAt(f, k, count) {

@@ -12,8 +12,8 @@
     "demo": "node scripts/make-demo.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/fraunces": "^5.3.0",
-    "@fontsource-variable/ibm-plex-sans": "^5.2.8",
+    "@fontsource-variable/fraunces": "^6.0.1",
+    "@fontsource-variable/ibm-plex-sans": "^6.0.1",
     "diff": "^10.0.1",
     "joellithgow-design-system": "^0.1.0",
     "three": "^0.188.0",

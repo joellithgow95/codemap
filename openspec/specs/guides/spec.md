@@ -23,7 +23,7 @@ CodeMap SHALL discover guides from three sources:
 and `uniqueKeys: true`, enforcing hard limits on byte size (64 KB), step count
 (40), anchors per step (12), and string field lengths. Only `version: 1` and
 fixed vocabularies for `view` (`city|graph|strata`), `lens`
-(`change|language|churn|age`), `camera` (`iso|top|front|side`), and `commit`
+(`change|language|churn|age|ownership|busfactor`), `camera` (`iso|top|front|side`), and `commit`
 (`latest|first|working` or 4–40 hex SHA prefix) SHALL be accepted. The reserved
 `overlays` key SHALL be accepted, ignored, and reported as a warning.
 

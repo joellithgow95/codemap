@@ -25,10 +25,17 @@ export const THEMES = {
     beam: '#ff6b6b',
     arcOut: '#14706a',
     arcIn: '#b42a2a',
+    arcCoupling: '#9a5600',
+    blastStops: ['#ff6b6b', '#f5a07a', '#ffe66d', '#f3ecc8'],
+    blastArcStops: ['#b42a2a', '#d96543', '#d49b2a', '#9a8255'],
+    cycleFill: '#c81e1e',
+    cycleEdge: '#111111',
+    cycleArc: '#c81e1e',
     graphEdgeQuiet: [0.65, 0.65, 0.65],
     graphEdgeQuietTo: [0.25, 0.25, 0.25],
     graphEdgeHot: [0.95, 0.42, 0.42],
     graphEdgeHotTo: [0.08, 0.44, 0.42],
+    graphEdgeCycle: [0.78, 0.12, 0.12],
     stateColors: {
       added: '#4ecdc4',
       modified: '#ffe66d',
@@ -38,8 +45,39 @@ export const THEMES = {
       clean: '#ffffff',
       gone: '#dcdcdc',
     },
+    deltaColors: {
+      added: '#4ecdc4',
+      deleted: '#c81e1e',
+      grew: '#7bc96f',
+      shrank: '#f28f52',
+      modified: '#ffe66d',
+      unchanged: '#ffffff',
+      absent: '#dcdcdc',
+    },
+    deltaCapColors: {
+      grew: '#14706a',
+      shrank: '#c81e1e',
+    },
     churnStops: ['#e8e8e8', '#7fe0d9', '#ffe66d', '#ff6b6b', '#b42a2a'],
     ageStops: ['#dcdcdc', '#9a9a9a', '#4ecdc4', '#ffe66d', '#ff6b6b'],
+    busFactorStops: ['#e8e8e8', '#7fe0d9', '#ffe66d', '#f28f52', '#c81e1e'],
+    authorColors: [
+      '#4ecdc4',
+      '#5c9ce6',
+      '#ffe66d',
+      '#f28f52',
+      '#9b87f5',
+      '#7bc96f',
+      '#d96bb8',
+      '#e07a5f',
+      '#38b2ac',
+      '#d4c259',
+      '#81b29a',
+      '#6c8ead',
+    ],
+    authorOverflow: '#b8b8b8',
+    authorUnknown: '#dcdcdc',
+    offboardingExposed: '#ff6b6b',
     langColors: {
       python: '#4ecdc4',
       javascript: '#ffe66d',
@@ -79,10 +117,17 @@ export const THEMES = {
     beam: '#ff6b6b',
     arcOut: '#4ecdc4',
     arcIn: '#ff6b6b',
+    arcCoupling: '#f5b841',
+    blastStops: ['#ff6b6b', '#e88b5a', '#d6b85a', '#6e5d3b'],
+    blastArcStops: ['#ff6b6b', '#f28f52', '#ffe66d', '#a89658'],
+    cycleFill: '#ff6b6b',
+    cycleEdge: '#f8f8f8',
+    cycleArc: '#ff6b6b',
     graphEdgeQuiet: [0.25, 0.25, 0.25],
     graphEdgeQuietTo: [0.45, 0.45, 0.45],
     graphEdgeHot: [1.0, 0.42, 0.42],
     graphEdgeHotTo: [0.31, 0.80, 0.77],
+    graphEdgeCycle: [1.0, 0.42, 0.42],
     stateColors: {
       added: '#4ecdc4',
       modified: '#ffe66d',
@@ -92,8 +137,39 @@ export const THEMES = {
       clean: '#1b1b1b',
       gone: '#111111',
     },
+    deltaColors: {
+      added: '#4ecdc4',
+      deleted: '#ff6b6b',
+      grew: '#7bc96f',
+      shrank: '#f28f52',
+      modified: '#ffe66d',
+      unchanged: '#1b1b1b',
+      absent: '#111111',
+    },
+    deltaCapColors: {
+      grew: '#4ecdc4',
+      shrank: '#ff6b6b',
+    },
     churnStops: ['#242424', '#14706a', '#4ecdc4', '#ffe66d', '#ff6b6b'],
     ageStops: ['#222222', '#555555', '#4ecdc4', '#ffe66d', '#ff6b6b'],
+    busFactorStops: ['#242424', '#14706a', '#ffe66d', '#f28f52', '#ff6b6b'],
+    authorColors: [
+      '#4ecdc4',
+      '#5c9ce6',
+      '#ffe66d',
+      '#f28f52',
+      '#9b87f5',
+      '#7bc96f',
+      '#d96bb8',
+      '#e07a5f',
+      '#38b2ac',
+      '#d4c259',
+      '#81b29a',
+      '#6c8ead',
+    ],
+    authorOverflow: '#5e5e5e',
+    authorUnknown: '#2a2a2a',
+    offboardingExposed: '#ff6b6b',
     langColors: {
       python: '#4ecdc4',
       javascript: '#ffe66d',
@@ -122,6 +198,11 @@ export function resolveScheme() {
 
 export function getTheme() {
   return THEMES[resolveScheme()]
+}
+
+export function authorColor(theme, colorIndex) {
+  if (colorIndex == null || colorIndex < 0) return theme.authorUnknown
+  return colorIndex < theme.authorColors.length ? theme.authorColors[colorIndex] : theme.authorOverflow
 }
 
 export function onSchemeChange(callback) {

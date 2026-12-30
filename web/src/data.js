@@ -14,6 +14,102 @@ export const LANG_COLORS = {
   text: '#b8b8b8',
 }
 
+export const TEMPORAL_COUPLING_DEFAULTS = {
+  maxCommitFiles: 25,
+  minSharedCommits: 3,
+  minRatio: 0.4,
+  maxNeighbors: 12,
+}
+
+export function computeTemporalCoupling(files, commits, resolve, opts = {}) {
+  const maxCommitFiles = opts.maxCommitFiles ?? TEMPORAL_COUPLING_DEFAULTS.maxCommitFiles
+  const minSharedCommits = opts.minSharedCommits ?? TEMPORAL_COUPLING_DEFAULTS.minSharedCommits
+  const minRatio = opts.minRatio ?? TEMPORAL_COUPLING_DEFAULTS.minRatio
+  const maxNeighbors = opts.maxNeighbors ?? TEMPORAL_COUPLING_DEFAULTS.maxNeighbors
+
+  const byPathIndex = new Map(files.map((f, i) => [f.path, i]))
+  const fileCommitCounts = new Array(files.length).fill(0)
+  const pairCounts = new Map()
+
+  for (const c of commits) {
+    if (!c.files || c.files.length > maxCommitFiles) continue
+    const uniqueSet = new Set()
+    for (const cf of c.files) {
+      const idx = byPathIndex.get(resolve(cf.path))
+      if (idx !== undefined) uniqueSet.add(idx)
+    }
+    if (uniqueSet.size === 0) continue
+    const unique = [...uniqueSet].sort((a, b) => a - b)
+    for (const idx of unique) fileCommitCounts[idx]++
+    for (let i = 0; i < unique.length; i++) {
+      const a = unique[i]
+      for (let j = i + 1; j < unique.length; j++) {
+        const b = unique[j]
+        const key = `${a}:${b}`
+        pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1)
+      }
+    }
+  }
+
+  const staticImports = files.map((f) => {
+    const set = new Set()
+    for (const p of f.cur?.imports ?? []) {
+      const idx = byPathIndex.get(p)
+      if (idx !== undefined && idx !== f.index) set.add(idx)
+    }
+    return set
+  })
+
+  const buckets = Array.from({ length: files.length }, () => [])
+  for (const [key, sharedCommits] of pairCounts.entries()) {
+    if (sharedCommits < minSharedCommits) continue
+    const sep = key.indexOf(':')
+    const a = Number(key.slice(0, sep))
+    const b = Number(key.slice(sep + 1))
+    const countA = fileCommitCounts[a]
+    const countB = fileCommitCounts[b]
+    const minCount = Math.min(countA, countB)
+    if (minCount <= 0) continue
+    const ratio = sharedCommits / minCount
+    if (ratio + 1e-9 < minRatio) continue
+    const unionCount = countA + countB - sharedCommits
+    const jaccard = unionCount > 0 ? sharedCommits / unionCount : 0
+    const hasStaticImport = staticImports[a].has(b) || staticImports[b].has(a)
+
+    buckets[a].push({
+      path: files[b].path,
+      file: files[b],
+      sharedCommits,
+      ratio,
+      jaccard,
+      hasStaticImport,
+    })
+    buckets[b].push({
+      path: files[a].path,
+      file: files[a],
+      sharedCommits,
+      ratio,
+      jaccard,
+      hasStaticImport,
+    })
+  }
+
+  const cmp = (x, y) => {
+    if (y.sharedCommits !== x.sharedCommits) return y.sharedCommits - x.sharedCommits
+    if (Math.abs(y.ratio - x.ratio) > 1e-12) return y.ratio - x.ratio
+    if (Math.abs(y.jaccard - x.jaccard) > 1e-12) return y.jaccard - x.jaccard
+    return x.path < y.path ? -1 : x.path > y.path ? 1 : 0
+  }
+
+  const byPath = new Map()
+  files.forEach((f, i) => {
+    const list = buckets[i].sort(cmp).slice(0, maxNeighbors)
+    f.coupled = list
+    byPath.set(f.path, list)
+  })
+  return byPath
+}
+
 export function buildModel(data) {
   const alias = new Map()
   data.commits.forEach((c) => c.files.forEach((f) => f.old && alias.set(f.old, f.path)))
@@ -67,7 +163,325 @@ export function buildModel(data) {
   })
   files.sort((a, b) => a.path.localeCompare(b.path))
   files.forEach((f, i) => (f.index = i))
-  return { data, files, count, commits: data.commits, byPath: new Map(files.map((f) => [f.path, f])) }
+  const byPath = new Map(files.map((f) => [f.path, f]))
+  const couplingByPath = computeTemporalCoupling(files, data.commits, resolve)
+  const { authors, authorByName } = computeOwnership(files, data.commits)
+
+  // Reverse import adjacency: path -> sorted unique list of files that import it.
+  const importedBy = new Map()
+  files.forEach((f) => {
+    const seen = new Set()
+    for (const target of f.cur?.imports ?? []) {
+      if (target === f.path || !byPath.has(target) || seen.has(target)) continue
+      seen.add(target)
+      if (!importedBy.has(target)) importedBy.set(target, [])
+      importedBy.get(target).push(f.path)
+    }
+  })
+  importedBy.forEach((list) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+
+  const model = {
+    data,
+    files,
+    count,
+    commits: data.commits,
+    byPath,
+    couplingByPath,
+    importedBy,
+    authors,
+    authorByName,
+  }
+  model.cycles = computeImportCycles(model)
+  return model
+}
+
+// Bounded BFS over reverse imports (`importedBy`) from `filePath`.
+// Shortest hop distance wins on diamond graphs; `maxDepth` accepts 1, 2, 3, or Infinity.
+export function computeBlastRadius(model, filePath, maxDepth = Infinity) {
+  const limit = maxDepth == null ? Infinity : maxDepth
+  const distances = new Map()
+  const edges = []
+  const districts = new Set()
+  if (!filePath || !model?.byPath?.has(filePath) || limit <= 0) {
+    return { origin: filePath, maxDepth: limit, distances, edges, fileCount: 0, districtCount: 0, districts }
+  }
+
+  let importedBy = model.importedBy
+  if (!importedBy) {
+    importedBy = new Map()
+    for (const f of model.files ?? []) {
+      const seen = new Set()
+      for (const target of f.cur?.imports ?? []) {
+        if (target === f.path || !model.byPath.has(target) || seen.has(target)) continue
+        seen.add(target)
+        if (!importedBy.has(target)) importedBy.set(target, [])
+        importedBy.get(target).push(f.path)
+      }
+    }
+  }
+
+  const visited = new Set([filePath])
+  const queue = [[filePath, 0]]
+  let head = 0
+  while (head < queue.length) {
+    const [current, depth] = queue[head++]
+    if (depth >= limit) continue
+    const importers = importedBy.get(current) ?? []
+    for (const importer of importers) {
+      if (visited.has(importer)) continue
+      visited.add(importer)
+      const nextDepth = depth + 1
+      distances.set(importer, nextDepth)
+      edges.push({ from: importer, to: current, depth: nextDepth })
+      const file = model.byPath.get(importer)
+      if (file?.dir) districts.add(file.dir)
+      queue.push([importer, nextDepth])
+    }
+  }
+
+  return {
+    origin: filePath,
+    maxDepth: limit,
+    distances,
+    edges,
+    fileCount: distances.size,
+    districtCount: districts.size,
+    districts,
+  }
+}
+
+// Iterative Tarjan's strongly connected components over directed `files[].imports`.
+// Returns every SCC with > 1 file or an explicit self-loop (`a -> a`), sorted deterministically.
+export function computeImportCycles(model) {
+  const files = model?.files ?? []
+  const byPath = model?.byPath ?? new Map(files.map((f) => [f.path, f]))
+  const n = files.length
+  const indexByPath = new Map()
+  files.forEach((f, i) => indexByPath.set(f.path, i))
+
+  const adj = Array.from({ length: n }, () => [])
+  const hasSelfLoop = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const seen = new Set()
+    for (const target of files[i].cur?.imports ?? []) {
+      if (!byPath.has(target)) continue
+      const targetIdx = indexByPath.get(target)
+      if (targetIdx === undefined) continue
+      if (targetIdx === i) {
+        hasSelfLoop[i] = 1
+        continue
+      }
+      if (!seen.has(targetIdx)) {
+        seen.add(targetIdx)
+        adj[i].push(targetIdx)
+      }
+    }
+    adj[i].sort((a, b) => a - b)
+  }
+
+  let nextIndex = 0
+  const indices = new Int32Array(n).fill(-1)
+  const lowlink = new Int32Array(n)
+  const onStack = new Uint8Array(n)
+  const tarjanStack = []
+  const callStack = []
+  const rawGroups = []
+
+  for (let start = 0; start < n; start++) {
+    if (indices[start] !== -1) continue
+    indices[start] = lowlink[start] = nextIndex++
+    tarjanStack.push(start)
+    onStack[start] = 1
+    callStack.push({ v: start, edgeIdx: 0 })
+
+    while (callStack.length > 0) {
+      const frame = callStack[callStack.length - 1]
+      const v = frame.v
+      const neighbors = adj[v]
+      if (frame.edgeIdx < neighbors.length) {
+        const w = neighbors[frame.edgeIdx++]
+        if (indices[w] === -1) {
+          indices[w] = lowlink[w] = nextIndex++
+          tarjanStack.push(w)
+          onStack[w] = 1
+          callStack.push({ v: w, edgeIdx: 0 })
+        } else if (onStack[w]) {
+          if (indices[w] < lowlink[v]) lowlink[v] = indices[w]
+        }
+      } else {
+        callStack.pop()
+        if (callStack.length > 0) {
+          const parent = callStack[callStack.length - 1].v
+          if (lowlink[v] < lowlink[parent]) lowlink[parent] = lowlink[v]
+        }
+        if (lowlink[v] === indices[v]) {
+          const component = []
+          for (;;) {
+            const w = tarjanStack.pop()
+            onStack[w] = 0
+            component.push(w)
+            if (w === v) break
+          }
+          if (component.length > 1 || (component.length === 1 && hasSelfLoop[component[0]])) {
+            const paths = component.map((idx) => files[idx].path).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            rawGroups.push(paths)
+          }
+        }
+      }
+    }
+  }
+
+  const groups = rawGroups.sort((a, b) =>
+    a.length !== b.length ? b.length - a.length : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
+  )
+  const cyclicFiles = new Set()
+  const fileToGroup = new Map()
+  groups.forEach((group, groupIdx) => {
+    for (const path of group) {
+      cyclicFiles.add(path)
+      fileToGroup.set(path, groupIdx)
+    }
+  })
+
+  // Include only directed edges whose endpoints belong to the same cycle group (plus self-loops).
+  const edges = []
+  for (let i = 0; i < n; i++) {
+    const fromPath = files[i].path
+    const groupIdx = fileToGroup.get(fromPath)
+    if (groupIdx === undefined) continue
+    if (hasSelfLoop[i]) edges.push({ from: fromPath, to: fromPath })
+    for (const targetIdx of adj[i]) {
+      const toPath = files[targetIdx].path
+      if (fileToGroup.get(toPath) === groupIdx) {
+        edges.push({ from: fromPath, to: toPath })
+      }
+    }
+  }
+  edges.sort((a, b) =>
+    a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : a.to > b.to ? 1 : 0,
+  )
+
+  return { files: cyclicFiles, groups, edges, fileToGroup }
+}
+
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+function concentrationScore(topShare, authorCount) {
+  if (!authorCount || topShare <= 0) return 0
+  if (topShare < 0.5) return (topShare / 0.5) * 0.15
+  if (topShare < 0.75) return 0.15 + ((topShare - 0.5) / 0.25) * 0.4
+  return 0.55 + ((Math.min(1, topShare) - 0.75) / 0.25) * 0.45
+}
+
+export function computeFileOwnership(file, commits, { maxLocRepo = 1, maxChurnRepo = 1 } = {}) {
+  const weights = new Map()
+  let source = 'commits'
+  const blame = file.cur?.blame
+  if (Array.isArray(blame) && blame.length) {
+    let blamedTotal = 0
+    for (let i = 0; i < blame.length; i++) {
+      const idx = blame[i]
+      if (Number.isInteger(idx) && idx >= 0 && idx < commits.length) {
+        const author = String(commits[idx]?.author ?? '').trim()
+        if (author) {
+          weights.set(author, (weights.get(author) ?? 0) + 1)
+          blamedTotal++
+        }
+      }
+    }
+    if (blamedTotal > 0) source = 'blame'
+  }
+
+  if (weights.size === 0) {
+    for (const ev of file.events) {
+      if (ev.commit >= 0 && ev.commit < commits.length) {
+        const author = String(commits[ev.commit]?.author ?? '').trim()
+        if (author) {
+          const w = Math.max(1, (ev.add ?? 0) + (ev.del ?? 0))
+          weights.set(author, (weights.get(author) ?? 0) + w)
+        }
+      }
+    }
+    if (weights.size === 0 && Array.isArray(file.cur?.authors)) {
+      for (const raw of file.cur.authors) {
+        const author = String(raw ?? '').trim()
+        if (author && !weights.has(author)) weights.set(author, 1)
+      }
+    }
+    source = 'commits'
+  }
+
+  let total = 0
+  for (const w of weights.values()) total += w
+  const shares = [...weights.entries()]
+    .sort((a, b) => b[1] - a[1] || compareText(a[0], b[0]))
+    .map(([author, count]) => ({ author, count, share: total > 0 ? count / total : 0 }))
+
+  const primaryAuthor = shares[0]?.author ?? null
+  const topShare = shares[0]?.share ?? 0
+  const authorCount = shares.length
+
+  const loc = Math.max(0, file.cur ? file.cur.loc : file.maxLoc)
+  const churn = file.events.reduce((s, e) => s + (e.add ?? 0) + (e.del ?? 0), 0)
+  const conc = concentrationScore(topShare, authorCount)
+  const sizeNorm = Math.log1p(loc) / Math.log1p(Math.max(maxLocRepo, 250))
+  const churnNorm = Math.log1p(churn) / Math.log1p(Math.max(maxChurnRepo, 100))
+  const rawImpact = 0.55 * sizeNorm + 0.45 * churnNorm
+  const mass = Math.min(1, Math.pow(Math.max(0, loc + churn * 0.5) / 60, 0.7))
+  const impact = rawImpact * (0.35 + 0.65 * mass)
+  const busFactorRisk = Math.min(1, Math.max(0, conc * impact))
+
+  return {
+    primaryAuthor,
+    topShare,
+    authorCount,
+    shares,
+    source,
+    busFactorRisk,
+  }
+}
+
+export function computeOwnership(files, commits) {
+  let maxLocRepo = 1
+  let maxChurnRepo = 1
+  for (const f of files) {
+    const loc = f.cur ? f.cur.loc : f.maxLoc
+    if (loc > maxLocRepo) maxLocRepo = loc
+    const churn = f.events.reduce((s, e) => s + (e.add ?? 0) + (e.del ?? 0), 0)
+    if (churn > maxChurnRepo) maxChurnRepo = churn
+  }
+
+  const stats = new Map()
+  const ensureAuthor = (name) => {
+    if (!stats.has(name)) stats.set(name, { name, fileCount: 0, totalWeight: 0, colorIndex: 0 })
+    return stats.get(name)
+  }
+
+  for (const f of files) {
+    f.ownership = computeFileOwnership(f, commits, { maxLocRepo, maxChurnRepo })
+    if (!f.cur) continue
+    if (f.ownership.primaryAuthor) ensureAuthor(f.ownership.primaryAuthor).fileCount++
+    for (const s of f.ownership.shares) ensureAuthor(s.author).totalWeight += s.count
+  }
+
+  const authors = [...stats.values()].sort(
+    (a, b) => b.fileCount - a.fileCount || b.totalWeight - a.totalWeight || compareText(a.name, b.name),
+  )
+  authors.forEach((a, i) => (a.colorIndex = i))
+  return { authors, authorByName: new Map(authors.map((a) => [a.name, a])) }
+}
+
+export function offboardingImpact(file, mutedAuthors) {
+  if (!mutedAuthors || !mutedAuthors.size || !file?.ownership?.shares?.length) {
+    return { lostShare: 0, exposed: false }
+  }
+  let lostShare = 0
+  for (const s of file.ownership.shares) {
+    if (mutedAuthors.has(s.author)) lostShare += s.share
+  }
+  lostShare = Math.min(1, Math.max(0, lostShare))
+  const primaryMuted = file.ownership.primaryAuthor !== null && mutedAuthors.has(file.ownership.primaryAuthor)
+  return { lostShare, exposed: lostShare >= 0.5 || primaryMuted }
 }
 
 export function existsAt(f, k, count) {
@@ -90,6 +504,98 @@ export function stateAt(f, k, count) {
 export function locAt(f, k, count) {
   const loc = f.locAt[Math.min(k, count)]
   return f.binary ? 1 : loc
+}
+
+export function computeRangeDelta(model, fromIndex, toIndex) {
+  const count = model.count
+  const clamp = (n) => Math.max(0, Math.min(count, Math.trunc(Number.isFinite(n) ? n : 0)))
+  let a = clamp(fromIndex)
+  let b = clamp(toIndex)
+  if (a > b) [a, b] = [b, a]
+
+  const includeWorktree = b === count && a < count
+  const maxCommit = Math.min(b, count - 1)
+  const byFile = new Map()
+  const files = []
+  const summary = {
+    added: 0,
+    deleted: 0,
+    grew: 0,
+    shrank: 0,
+    modified: 0,
+    unchanged: 0,
+    absent: 0,
+    changed: 0,
+    totalDeltaLoc: 0,
+    totalAddedLines: 0,
+    totalDeletedLines: 0,
+  }
+
+  for (const f of model.files) {
+    // Untracked files with no commit events exist only in the working tree even when history is truncated.
+    const untrackedOnly = !!f.cur && f.cur.status === 'untracked' && f.events.length === 0
+    const existsA = a < count && untrackedOnly ? false : existsAt(f, a, count)
+    const existsB = b < count && untrackedOnly ? false : existsAt(f, b, count)
+    const locA = existsA ? locAt(f, a, count) : 0
+    const locB = existsB ? locAt(f, b, count) : 0
+    const deltaLoc = locB - locA
+
+    let addedLines = 0
+    let deletedLines = 0
+    const touchingSet = new Set()
+    if (a < b) {
+      for (const ev of f.events) {
+        if (ev.commit > a && ev.commit <= maxCommit) {
+          addedLines += ev.add
+          deletedLines += ev.del
+          touchingSet.add(ev.commit)
+        }
+      }
+    }
+    const touchingCommits = [...touchingSet].sort((x, y) => x - y)
+    const dirtyInWorktree = includeWorktree && !!f.cur && f.cur.status !== 'clean'
+    const touched = touchingCommits.length > 0 || dirtyInWorktree
+
+    let status
+    if (!existsA && !existsB) {
+      status = 'absent'
+    } else if (!existsA && existsB) {
+      status = 'added'
+    } else if (existsA && !existsB) {
+      status = 'deleted'
+    } else if (!touched) {
+      status = 'unchanged'
+    } else if (locB > locA) {
+      status = 'grew'
+    } else if (locB < locA) {
+      status = 'shrank'
+    } else {
+      status = 'modified'
+    }
+
+    const entry = {
+      file: f,
+      path: f.path,
+      status,
+      locA,
+      locB,
+      deltaLoc,
+      addedLines,
+      deletedLines,
+      touchingCommits,
+      dirtyInWorktree,
+    }
+    files.push(entry)
+    byFile.set(f, entry)
+
+    summary[status]++
+    if (status !== 'unchanged' && status !== 'absent') summary.changed++
+    summary.totalDeltaLoc += deltaLoc
+    summary.totalAddedLines += addedLines
+    summary.totalDeletedLines += deletedLines
+  }
+
+  return { fromIndex: a, toIndex: b, files, byFile, summary }
 }
 
 function weight(f) {

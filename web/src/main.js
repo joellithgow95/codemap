@@ -7,8 +7,19 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 
-import { buildModel, existsAt, layoutCity, layoutGraph, locAt, stateAt } from './data.js'
-import { getTheme, onSchemeChange } from './theme.js'
+import {
+  buildModel,
+  computeBlastRadius,
+  computeImportCycles,
+  computeRangeDelta,
+  existsAt,
+  layoutCity,
+  layoutGraph,
+  locAt,
+  offboardingImpact,
+  stateAt,
+} from './data.js'
+import { authorColor, getTheme, onSchemeChange } from './theme.js'
 import { feedbackUrl } from './feedback.js'
 import { highlightLines } from './highlight.js'
 import { isMarkdownPath, renderMarkdown } from './markdown.js'
@@ -33,6 +44,8 @@ const LENSES = [
   { id: 'language', label: 'LANGUAGE', hint: 'colour by language' },
   { id: 'churn', label: 'CHURN', hint: 'lines added + removed so far' },
   { id: 'age', label: 'AGE', hint: 'how recently each file moved' },
+  { id: 'ownership', label: 'OWNERSHIP', hint: 'primary author & offboarding simulation' },
+  { id: 'busfactor', label: 'BUS FACTOR', hint: 'single-owner risk weighted by size & churn' },
 ]
 
 let theme = getTheme()
@@ -175,6 +188,8 @@ const source = await loadSource()
 const { manifest, ctx: ghCtx } = source
 const repoName = source.name
 const model = buildModel(source.doc)
+const cycles = model.cycles ?? computeImportCycles(model)
+const cycleEdgeSet = new Set(cycles.edges.map((e) => `${e.from}\0${e.to}`))
 $('loading').hidden = true
 const { files, count, commits } = model
 const remoteFetch = ghCtx
@@ -209,6 +224,40 @@ const state = {
   // The running guide ({ entry, i }) and the files its current step spotlights (a Set, or null).
   guide: null,
   spotlight: null,
+  // Temporal coupling (co-change) dashed bridge arcs for the selected file.
+  showCoupling: true,
+  // User override for the inspector's Coupled Files drawer (null = auto-open on desktop when present).
+  couplingOpen: null,
+  // Transitive blast-radius analysis (1 | 2 | 3 | Infinity) and circular import cycle highlight.
+  blastDepth: 1,
+  blastOn: false,
+  showCycles: false,
+  // Authors toggled as departed during Offboarding Simulation in the Ownership lens.
+  mutedAuthors: new Set(),
+  // Timeline Range Delta compare mode: compareBase is the pinned base stop index (A), or null.
+  compareBase: null,
+  rangeDelta: null,
+}
+
+const BLAST_DEPTHS = [
+  { value: 1, label: '1' },
+  { value: 2, label: '2' },
+  { value: 3, label: '3' },
+  { value: Infinity, label: 'All' },
+]
+
+function activeSceneBlast() {
+  if (!state.selected) return null
+  if (!state.blastOn && state.blastDepth <= 1) return null
+  return computeBlastRadius(model, state.selected.path, state.blastDepth)
+}
+
+function blastHopColor(hop) {
+  return theme.blastStops[Math.min(Math.max(0, hop - 1), theme.blastStops.length - 1)]
+}
+
+function blastArcColor(hop) {
+  return theme.blastArcStops[Math.min(Math.max(0, hop - 1), theme.blastArcStops.length - 1)]
 }
 
 const city = layoutCity(files)
@@ -225,6 +274,7 @@ indexTree(city.tree)
 const GHOST_HEIGHT = 0.3
 const GHOST_OPACITY = 0.15
 const SPOT_DIM = 0.28
+const OFFBOARD_DIM = 0.22
 const focusGap = (d) => Math.max(4, Math.min(city.size * 0.15, Math.max(d.w, d.d) * 0.4))
 const inFocus = (path) => !state.focus || path === state.focus || path.startsWith(`${state.focus}/`)
 
@@ -328,13 +378,24 @@ files.forEach((file) => {
   const tm = makeMaterials()
   const fill = new THREE.Mesh(unitBox, tm.fill)
   const edges = new THREE.LineSegments(unitEdges, tm.edge)
+  const capMat = new THREE.MeshLambertMaterial({
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: 0.5,
+    polygonOffsetUnits: 0.5,
+  })
+  const cap = new THREE.Mesh(unitBox, capMat)
+  cap.visible = false
   fill.userData.file = file
-  tower.add(fill, edges)
+  tower.add(fill, cap, edges)
   tower.position.set(file.pos.x, 0, file.pos.z)
   tint(file, tm.fill, 'fill')
+  tint(file, capMat, 'cap')
   tint(file, tm.edge, 'edge')
   groups.city.add(tower)
-  file.tower = { group: tower, pick: fill }
+  file.tower = { group: tower, pick: fill, cap, capMat }
 
   const nm = makeMaterials()
   const nodeGroup = new THREE.Group()
@@ -435,6 +496,11 @@ const currentPosition = (file) => {
   return new THREE.Vector3(file.pos.x + file.vis.off.x, h * file.vis.squash, file.pos.z + file.vis.off.z)
 }
 
+function colorForAuthor(name) {
+  const info = name ? model.authorByName.get(name) : null
+  return authorColor(theme, info ? info.colorIndex : -1)
+}
+
 function lensColor(file, k) {
   const st = stateAt(file, k, count)
   if (state.lens === 'change') return new THREE.Color(theme.stateColors[st] ?? theme.cleanFill)
@@ -444,52 +510,216 @@ function lensColor(file, k) {
     const churn = done.reduce((s, e) => s + e.add + e.del, 0)
     return stops(Math.log1p(churn) / Math.log1p(maxChurn), theme.churnStops)
   }
+  if (state.lens === 'ownership') {
+    if (state.mutedAuthors.size > 0 && file.offboardExposed) return new THREE.Color(theme.offboardingExposed)
+    return new THREE.Color(colorForAuthor(file.ownership?.primaryAuthor))
+  }
+  if (state.lens === 'busfactor') {
+    return stops(file.ownership?.busFactorRisk ?? 0, theme.busFactorStops)
+  }
   const last = file.events.filter((e) => e.commit <= Math.min(k, count - 1)).at(-1)
   const age = last ? Math.min(k, count - 1) - last.commit : count
   return stops(1 - Math.min(1, age / Math.max(1, count - 1)), theme.ageStops)
 }
 const maxChurn = Math.max(1, ...files.map((f) => f.events.reduce((s, e) => s + e.add + e.del, 0)))
 
+const DELETED_GHOST_HEIGHT = 0.45
+const DELETED_GHOST_FILL_OPACITY = 0.16
+
+function stopLabel(idx) {
+  if (idx >= count) return 'WT'
+  return commits[idx]?.short ?? String(idx)
+}
+
+function fmtSigned(n) {
+  if (n > 0) return `+${n}`
+  if (n < 0) return `−${Math.abs(n)}`
+  return '±0'
+}
+
+function pinCompareBase(idx = state.k) {
+  if (state.playing) setPlaying(false)
+  state.compareBase = Math.max(0, Math.min(count, idx))
+  applyState()
+  if (state.selected) renderPanel()
+  toast(`Base A pinned at ${stopLabel(state.compareBase)} — scrub timeline to compare`)
+}
+
+function clearCompareBase() {
+  if (state.compareBase === null) return
+  state.compareBase = null
+  state.rangeDelta = null
+  applyState()
+  if (state.selected) renderPanel()
+}
+
+function toggleCompareBase() {
+  if (state.compareBase !== null) clearCompareBase()
+  else pinCompareBase(state.k)
+}
+
+function compareWholePR() {
+  if (!model.data.pull || count === 0) return
+  if (state.playing) setPlaying(false)
+  const targetB = count > 1 ? count - 1 : count
+  if (state.compareBase === 0 && state.k === targetB) {
+    clearCompareBase()
+    return
+  }
+  state.compareBase = 0
+  setCommit(targetB)
+  toast(`Comparing PR #${model.data.pull.number}: ${stopLabel(0)} → ${stopLabel(targetB)}`)
+}
+
 function applyState() {
   const k = state.k
+  const offboarding = state.lens === 'ownership' && state.mutedAuthors.size > 0
+  const rd = state.compareBase !== null ? computeRangeDelta(model, state.compareBase, k) : null
+  state.rangeDelta = rd
   computeFocus()
+  const blast = activeSceneBlast()
+  const hasAnalysisOverlay = state.showCycles || !!blast
+  const OVERLAY_DIM = 0.32
   files.forEach((file) => {
+    const spotted = !!state.spotlight?.has(file)
+    const spot = state.spotlight && !spotted ? SPOT_DIM : 1
+    const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot
+
+    if (rd) {
+      const fd = rd.byFile.get(file)
+      const st = fd.status
+      const exists = st !== 'absent'
+      const isDeletedGhost = st === 'deleted'
+      const baseH = isDeletedGhost ? DELETED_GHOST_HEIGHT : towerHeight(Math.max(fd.locB, 1))
+      file.st = st
+      file.delta = fd
+      file.exists = exists
+      file.vis.target = exists ? baseH : 0
+      file.vis.rTarget = exists ? (isDeletedGhost ? 0.55 : nodeRadius(Math.max(fd.locB, 1))) : 0
+
+      const isChangeLens = state.lens === 'change'
+      file.color =
+        isChangeLens || isDeletedGhost
+          ? new THREE.Color(theme.deltaColors[st] ?? theme.cleanFill)
+          : lensColor(file, rd.toIndex)
+      const lit = !isChangeLens || (st !== 'unchanged' && st !== 'absent')
+      file.lit = lit
+      const dimmed = file.focus.ghost || (!!state.spotlight && !spotted) || isDeletedGhost
+      file.edgeColor = new THREE.Color(
+        isDeletedGhost ? theme.deltaColors.deleted : lit || spotted ? theme.activeEdge : theme.cleanEdge,
+      )
+
+      const showCap = isChangeLens && (st === 'grew' || st === 'shrank')
+      if (showCap) {
+        const hA = towerHeight(Math.max(fd.locA, 1))
+        const hB = baseH
+        const rawFrac =
+          st === 'grew' ? (hB - hA) / Math.max(0.01, hB) : (hA - hB) / Math.max(0.01, Math.max(hA, hB))
+        const capFrac = Math.min(0.45, Math.max(0.14, rawFrac))
+        file.tower.cap.visible = true
+        file.tower.cap.scale.set(1.008, capFrac + 0.002, 1.008)
+        file.tower.cap.position.y = 1 - capFrac
+        file.tower.capMat.color.set(theme.deltaCapColors[st])
+        file.tower.capMat.userData.base = dimmed ? 0.96 * ghost : 0.96
+        file.tower.capMat.depthWrite = !dimmed
+      } else {
+        file.tower.cap.visible = false
+      }
+
+      file.mats.forEach(({ material, kind }) => {
+        if (kind === 'fill') {
+          material.color.copy(file.color)
+          material.userData.base = isDeletedGhost ? DELETED_GHOST_FILL_OPACITY * ghost : dimmed ? 0.96 * ghost : 0.96
+          material.depthWrite = !dimmed
+        } else if (kind === 'edge') {
+          material.color.copy(file.edgeColor)
+          material.userData.base = (isDeletedGhost || lit || spotted ? 1 : 0.72) * ghost
+        }
+      })
+
+      const maxCommit = Math.min(rd.toIndex, count - 1)
+      file.slabs.forEach((slab) => {
+        const shown = slab.ev.commit <= maxCommit
+        slab.group.visible = shown && state.view === 'strata'
+        const hot = slab.ev.commit > rd.fromIndex && slab.ev.commit <= maxCommit
+        const color = commitColor(slab.ev.commit)
+        slab.mats.edge.color.set(hot ? theme.activeEdge : theme.cleanEdge)
+        slab.mats.fill.color.copy(color)
+        slab.mats.fill.opacity = (hot ? 0.96 : 0.55) * ghost
+        slab.mats.fill.depthWrite = !dimmed
+        slab.mats.edge.opacity = (hot ? 1 : 0.5) * ghost
+      })
+      const shownSlabs = file.slabs.filter((s) => s.ev.commit <= maxCommit)
+      file.strata.group.userData.height = shownSlabs.reduce((s, sl) => s + sl.group.scale.y + 0.04, 0)
+      return
+    }
+
+    file.delta = null
+    file.tower.cap.visible = false
     const st = stateAt(file, k, count)
     const exists = existsAt(file, k, count) || st === 'deleted'
     const loc = st === 'deleted' ? file.locAt[Math.max(0, k - 1)] : locAt(file, k, count)
     file.st = st
     file.exists = exists
+    if (offboarding) {
+      const impact = offboardingImpact(file, state.mutedAuthors)
+      file.offboardExposed = impact.exposed
+      file.offboardLost = impact.lostShare
+    } else {
+      file.offboardExposed = false
+      file.offboardLost = 0
+    }
     file.vis.target = exists ? towerHeight(Math.max(loc, 1)) : 0
     file.vis.rTarget = exists ? nodeRadius(Math.max(loc, 1)) : 0
-    file.color = lensColor(file, k)
-    const lit = state.lens !== 'change' || st !== 'clean'
-    file.lit = lit
+    const isCyclic = state.showCycles && cycles.files.has(file.path)
+    const blastHop = blast?.distances.get(file.path) ?? 0
+    const isBlastOrigin = !!blast && file === state.selected
+    if (isCyclic) {
+      file.color = new THREE.Color(theme.cycleFill)
+    } else if (blastHop > 0) {
+      file.color = new THREE.Color(blastHopColor(blastHop))
+    } else {
+      file.color = lensColor(file, k)
+    }
+    const lit = offboarding ? file.offboardExposed : state.lens !== 'change' || st !== 'clean'
+    const overlayHit = isCyclic || blastHop > 0 || isBlastOrigin
+    file.lit = lit || overlayHit
     // A guide step spotlights some files: those read as lit, everything else fades back.
-    const spotted = !!state.spotlight?.has(file)
-    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted)
-    const spot = state.spotlight && !spotted ? SPOT_DIM : 1
-    const ghost = (file.focus.ghost ? GHOST_OPACITY : 1) * spot
-    file.edgeColor = new THREE.Color(lit || spotted ? theme.activeEdge : theme.cleanEdge)
+    const overlayMuted = hasAnalysisOverlay && !overlayHit && file !== state.selected
+    const offboardDim = offboarding && !file.offboardExposed && !overlayHit
+    const dimmed = file.focus.ghost || (!!state.spotlight && !spotted) || overlayMuted || offboardDim
+    const overlayFade = overlayMuted ? OVERLAY_DIM : 1
+    const offboardFade = offboardDim ? OFFBOARD_DIM : 1
+    const finalGhost = ghost * overlayFade * offboardFade
+    if (isCyclic) {
+      file.edgeColor = new THREE.Color(theme.cycleEdge)
+    } else {
+      file.edgeColor = new THREE.Color(lit || spotted || overlayHit ? theme.activeEdge : theme.cleanEdge)
+    }
     file.mats.forEach(({ material, kind }) => {
       if (kind === 'fill') {
         material.color.copy(file.color)
-        material.userData.base = dimmed ? 0.96 * ghost : 0.96
+        material.userData.base = dimmed ? 0.96 * finalGhost : 0.96
         material.depthWrite = !dimmed
-      } else {
+      } else if (kind === 'edge') {
         material.color.copy(file.edgeColor)
-        material.userData.base = (lit || spotted ? 1 : 0.72) * ghost
+        material.userData.base = (lit || spotted || overlayHit ? 1 : 0.72) * finalGhost
       }
     })
     file.slabs.forEach((slab) => {
       const shown = slab.ev.commit <= Math.min(k, count - 1)
       slab.group.visible = shown && state.view === 'strata'
       const hot = slab.ev.commit === k
-      const color = commitColor(slab.ev.commit)
-      slab.mats.edge.color.set(hot ? theme.activeEdge : theme.cleanEdge)
+      const color = isCyclic
+        ? new THREE.Color(theme.cycleFill)
+        : blastHop > 0
+          ? new THREE.Color(blastHopColor(blastHop))
+          : commitColor(slab.ev.commit)
+      slab.mats.edge.color.set(isCyclic ? theme.cycleEdge : hot || overlayHit ? theme.activeEdge : theme.cleanEdge)
       slab.mats.fill.color.copy(color)
-      slab.mats.fill.opacity = (hot ? 0.96 : 0.88) * ghost
+      slab.mats.fill.opacity = (hot || overlayHit ? 0.96 : 0.88) * finalGhost
       slab.mats.fill.depthWrite = !dimmed
-      slab.mats.edge.opacity = (hot ? 1 : 0.75) * ghost
+      slab.mats.edge.opacity = (hot || overlayHit ? 1 : 0.75) * finalGhost
     })
     const shownSlabs = file.slabs.filter((s) => s.ev.commit <= Math.min(k, count - 1))
     file.strata.group.userData.height = shownSlabs.reduce((s, sl) => s + sl.group.scale.y + 0.04, 0)
@@ -503,15 +733,32 @@ function updateGraphEdges() {
   const { positions, colors, lines } = graphEdges
   const bg = scene.background
   const bgRgb = [bg.r, bg.g, bg.b]
+  const blast = activeSceneBlast()
+  const blastEdgeMap = blast ? new Map(blast.edges.map((e) => [`${e.from}\0${e.to}`, e.depth])) : null
   graph.edges.forEach(([from, to], i) => {
     const visible = from.exists && to.exists
     const a = from.vis.node
     const b = to.vis.node
+    const key = `${from.path}\0${to.path}`
+    const isCycleEdge = state.showCycles && cycleEdgeSet.has(key)
+    const blastDepth = blastEdgeMap?.get(key) ?? 0
     const hot = from.lit && to.lit && state.lens === 'change'
     positions.set(visible ? [a.x, a.y, a.z, b.x, b.y, b.z] : [0, -999, 0, 0, -999, 0], i * 6)
-    const from_c = hot ? theme.graphEdgeHot : theme.graphEdgeQuiet
-    const to_c = hot ? theme.graphEdgeHotTo : theme.graphEdgeQuietTo
-    const dim = from.focus.ghost || to.focus.ghost ? GHOST_OPACITY : 1
+    let from_c = hot ? theme.graphEdgeHot : theme.graphEdgeQuiet
+    let to_c = hot ? theme.graphEdgeHotTo : theme.graphEdgeQuietTo
+    let dim = from.focus.ghost || to.focus.ghost ? GHOST_OPACITY : 1
+    if (isCycleEdge) {
+      from_c = theme.graphEdgeCycle
+      to_c = theme.graphEdgeCycle
+      dim = 1
+    } else if (blastDepth > 0) {
+      const c = new THREE.Color(blastArcColor(blastDepth))
+      from_c = [c.r, c.g, c.b]
+      to_c = [c.r, c.g, c.b]
+      dim = Math.max(0.45, 1 - (blastDepth - 1) * 0.18)
+    } else if (state.showCycles || blast) {
+      dim *= 0.28
+    }
     // Blend dimmed edges toward the scene background so they recede in both Light and Dark modes.
     colors.set(
       [...from_c, ...to_c].map((c, idx) => bgRgb[idx % 3] + (c - bgRgb[idx % 3]) * dim),
@@ -529,19 +776,48 @@ function rebuildLinks() {
     line.material.dispose()
   })
   groups.links.clear()
-  const spotlit = state.spotlight ? [...state.spotlight] : []
-  const file = state.selected ?? (spotlit.length === 1 ? spotlit[0] : null)
-  if (!file && spotlit.length < 2) return
-  const arc = (a, b, color) => {
+  const arc = (a, b, color, opacity = 0.95) => {
     const mid = a.clone().lerp(b, 0.5)
     mid.y += 3 + a.distanceTo(b) * 0.25
     const pts = new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(32)
     const line = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity }),
     )
     groups.links.add(line)
   }
+  const selfLoopArc = (p, color, opacity = 0.95) => {
+    const r = 1.6
+    const pts = []
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2
+      pts.push(new THREE.Vector3(p.x + Math.sin(a) * r, p.y + 0.3 + (1 - Math.cos(a)) * r * 0.85, p.z + Math.sin(a) * r * 0.45))
+    }
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity }),
+    )
+    groups.links.add(line)
+  }
+
+  // Circular import arcs in bold coral when Cycles mode is enabled.
+  if (state.showCycles && cycles.edges.length) {
+    const MAX_CYCLE_ARCS = 300
+    let drawn = 0
+    for (const edge of cycles.edges) {
+      if (drawn >= MAX_CYCLE_ARCS) break
+      const from = model.byPath.get(edge.from)
+      const to = model.byPath.get(edge.to)
+      if (!from?.exists || !to?.exists) continue
+      if (from === to) selfLoopArc(currentPosition(from), theme.cycleArc, 0.95)
+      else arc(currentPosition(from), currentPosition(to), theme.cycleArc, 0.95)
+      drawn++
+    }
+  }
+
+  const spotlit = state.spotlight ? [...state.spotlight] : []
+  const file = state.selected ?? (spotlit.length === 1 ? spotlit[0] : null)
+  if (!file && spotlit.length < 2) return
   if (!file) {
     // Several spotlit files: draw how they import one another, which is the flow a step points at.
     spotlit.forEach((a) =>
@@ -552,15 +828,76 @@ function rebuildLinks() {
     )
     return
   }
-  if (!file.cur) return
+  if (!file.cur) {
+    // Even deleted files can have temporal coupling bridges to files that still exist at commit k.
+    if (state.showCoupling && file.coupled?.length) addCouplingArcs(file)
+    return
+  }
   const from = currentPosition(file)
   file.cur.imports.forEach((p) => {
     const other = model.byPath.get(p)
-    if (other?.exists) arc(from, currentPosition(other), theme.arcOut)
+    if (other?.exists && other !== file) arc(from, currentPosition(other), theme.arcOut)
   })
+
+  const blast = activeSceneBlast()
+  if (blast) {
+    // Draw shortest-hop BFS spanning edges colored by depth, tapering opacity so deep waves stay readable.
+    const MAX_BLAST_ARCS = 240
+    const hopOpacities = [0.95, 0.8, 0.65, 0.5]
+    let drawn = 0
+    for (const edge of blast.edges) {
+      if (drawn >= MAX_BLAST_ARCS) break
+      const src = model.byPath.get(edge.from)
+      const dst = model.byPath.get(edge.to)
+      if (!src?.exists || !dst?.exists) continue
+      const op = hopOpacities[Math.min(edge.depth - 1, hopOpacities.length - 1)]
+      arc(currentPosition(src), currentPosition(dst), blastArcColor(edge.depth), op)
+      drawn++
+    }
+    return
+  }
+
   files
-    .filter((f) => f.cur?.imports.includes(file.path) && f.exists)
+    .filter((f) => f.cur?.imports.includes(file.path) && f.exists && f !== file)
     .forEach((f) => arc(currentPosition(f), from, theme.arcIn))
+  if (state.showCoupling && file.coupled?.length) addCouplingArcs(file)
+}
+
+function addCouplingArcs(file) {
+  const from = currentPosition(file)
+  const positions = []
+  for (const neighbor of file.coupled) {
+    const other = neighbor.file
+    if (!other?.exists) continue
+    const to = currentPosition(other)
+    const chord = from.distanceTo(to)
+    if (chord < 0.05) continue
+    // Lift slightly above solid static import arcs so overlapping pairs stay legible.
+    const mid = from.clone().lerp(to, 0.5)
+    mid.y += 4.5 + chord * 0.32
+    const curve = new THREE.QuadraticBezierCurve3(from, mid, to)
+    const dashes = Math.max(7, Math.min(22, Math.round(chord * 0.45)))
+    const step = 1 / dashes
+    for (let d = 0; d < dashes; d++) {
+      const t0 = d * step + step * 0.12
+      const t1 = d * step + step * 0.72
+      const tm = (t0 + t1) * 0.5
+      const p0 = curve.getPoint(t0)
+      const pm = curve.getPoint(tm)
+      const p1 = curve.getPoint(t1)
+      positions.push(p0.x, p0.y, p0.z, pm.x, pm.y, pm.z, pm.x, pm.y, pm.z, p1.x, p1.y, p1.z)
+    }
+  }
+  if (!positions.length) return
+  const geo = new LineSegmentsGeometry().setPositions(positions)
+  const mat = new LineMaterial({
+    color: theme.arcCoupling,
+    linewidth: 2.2,
+    transparent: true,
+    opacity: 0.95,
+  })
+  mat.resolution.set(innerWidth, innerHeight)
+  groups.links.add(new LineSegments2(geo, mat))
 }
 
 // Guide spotlight tags: a small callout over each lit block, so a phone (no hover card) can read
@@ -616,7 +953,7 @@ function updateNameTags() {
   const reach2 = (city.size * 1.2) ** 2
   const cov = covered() // keep tags out from under the dock, timeline and file panel
   // The label layer paints over the HUD, so skip any tag that would land on a visible HUD box.
-  const huds = ['hud-tree', 'hud-views', 'hud-camera', 'hud-legend', 'hud-timeline', 'guide']
+  const huds = ['hud-tree', 'hud-cycles', 'hud-views', 'hud-camera', 'hud-legend', 'hud-timeline', 'guide']
     .map((id) => $(id))
     .filter((e) => e && e.getClientRects().length)
     .map((e) => e.getBoundingClientRect())
@@ -695,7 +1032,7 @@ function setCommit(k) {
   state.k = Math.max(0, Math.min(count, k))
   $('timeline').value = state.k
   applyState()
-  if (state.selected && state.tab !== 'code') renderPanel()
+  if (state.selected && (state.tab !== 'code' || state.compareBase !== null)) renderPanel()
 }
 
 // Directions from the target toward the camera. TOP leans a hair toward +z so OrbitControls keeps
@@ -1041,7 +1378,9 @@ function initPanelResize() {
 initPanelResize()
 
 function select(file, { focus = false } = {}) {
+  const prevBlastActive = !!activeSceneBlast()
   state.selected = file
+  state.historyFocusCommit = null
   if (file) {
     renderPanel()
     if (phoneMq.matches && !sheet.picked) setSheet(state.tab === 'read' ? SHEET_SNAPS[2] : SHEET_SNAPS[1])
@@ -1053,18 +1392,114 @@ function select(file, { focus = false } = {}) {
     $('panel').classList.add('closed')
     document.body.classList.remove('panel-open')
   }
-  refreshSelection()
-  renderTree()
+  if (prevBlastActive || activeSceneBlast()) applyState()
+  else {
+    refreshSelection()
+    renderTree()
+    renderLegend()
+    if (state.showCycles) renderCyclesPanel()
+  }
+}
+
+function setBlastDepth(depth) {
+  state.blastDepth = depth
+  if (depth > 1) state.blastOn = true
+  else if (!state.blastOn) state.blastOn = true
+  applyState()
+  if (state.selected) renderPanel()
+}
+
+function toggleBlast() {
+  state.blastOn = !state.blastOn
+  if (!state.blastOn) state.blastDepth = 1
+  applyState()
+  if (state.selected) renderPanel()
+}
+
+function toggleCycles(force = null) {
+  state.showCycles = force === null ? !state.showCycles : !!force
+  applyState()
+  renderCyclesPanel()
+}
+
+function renderCyclesPanel() {
+  const btn = $('cycles-toggle')
+  const badge = $('cycles-badge')
+  const panel = $('hud-cycles')
+  badge.textContent = String(cycles.groups.length)
+  badge.classList.toggle('has-cycles', cycles.groups.length > 0)
+  btn.classList.toggle('active', state.showCycles)
+  btn.title = cycles.groups.length
+    ? `${cycles.groups.length} circular import ${cycles.groups.length === 1 ? 'cycle' : 'cycles'} (${cycles.files.size} files)`
+    : 'no circular import cycles detected'
+  panel.hidden = !state.showCycles
+  if (!state.showCycles) return
+  $('cycles-title').textContent = cycles.groups.length
+    ? `CYCLES · ${cycles.groups.length} (${cycles.files.size} files)`
+    : 'CYCLES · NONE'
+  const list = $('cycles-list')
+  if (!cycles.groups.length) {
+    list.innerHTML = '<div class="dim">No circular import cycles detected.</div>'
+    return
+  }
+  list.innerHTML = cycles.groups
+    .map((group, idx) => {
+      const label = group.length === 1 ? `SELF-LOOP #${idx + 1}` : `CYCLE #${idx + 1} · ${group.length} files`
+      const rows = group
+        .map((p) => {
+          const sel = state.selected?.path === p ? ' sel' : ''
+          return `<button class="cycle-row${sel}" data-cycle-path="${esc(p)}" title="${esc(p)}"><span class="cycle-dot"></span><span class="nm">${esc(p)}</span></button>`
+        })
+        .join('')
+      return `<div class="cycle-group"><div class="cycle-group-head">${label}</div>${rows}</div>`
+    })
+    .join('')
+  list.querySelectorAll('[data-cycle-path]').forEach((el) => {
+    el.onclick = () => {
+      const target = model.byPath.get(el.dataset.cyclePath)
+      if (target) select(target, { focus: true })
+    }
+  })
 }
 
 function fmtTooltip(file) {
+  if (state.rangeDelta && file.delta) {
+    const fd = file.delta
+    const cls = DELTA_CLASSES[fd.status] ?? 'dim'
+    const touches = fd.touchingCommits.length
+    const wtNote = fd.dirtyInWorktree ? (touches ? ' + worktree' : 'worktree') : ''
+    const touchText =
+      touches || wtNote
+        ? `${touches ? `${touches} commit${touches === 1 ? '' : 's'}` : ''}${wtNote} in range`
+        : 'untouched in range'
+    const churn = fd.addedLines || fd.deletedLines ? ` · <span class="add">+${fd.addedLines}</span> <span class="del">−${fd.deletedLines}</span>` : ''
+    return `<div class="p">${esc(file.path)}</div>
+      <div>${esc(file.lang)} · ${fd.locA} → ${fd.locB} lines (${fmtSigned(fd.deltaLoc)})${churn}</div>
+      <div class="${cls}">${esc(fd.status.toUpperCase())}</div>
+      <div class="dim">${esc(touchText)}</div>`
+  }
   const st = file.st
   const last = file.events.at(-1)
   const lastCommit = last ? commits[last.commit] : null
+  const own = file.ownership
+  let extra = ''
+  if (state.lens === 'ownership' && own?.primaryAuthor) {
+    const pct = Math.round(own.topShare * 100)
+    const exp =
+      state.mutedAuthors.size > 0 && file.offboardExposed
+        ? ` · <span class="del">EXPOSED (${Math.round(file.offboardLost * 100)}% lost)</span>`
+        : ''
+    extra = `<div>owner: <b>${esc(own.primaryAuthor)}</b> (${pct}% · ${own.source})${exp}</div>`
+  } else if (state.lens === 'busfactor' && own) {
+    const risk = Math.round(own.busFactorRisk * 100)
+    const who = own.primaryAuthor ? ` · ${esc(own.primaryAuthor)} ${Math.round(own.topShare * 100)}%` : ''
+    extra = `<div>bus factor risk: <b>${risk}%</b>${who}</div>`
+  }
   return `<div class="p">${esc(file.path)}</div>
-    <div>${file.lang} · ${locAt(file, state.k, count)} lines · ${file.events.length} commits</div>
-    <div class="${st === 'clean' ? 'dim' : st === 'deleted' ? 'del' : st === 'modified' ? 'mod' : 'add'}">${st.toUpperCase()}</div>
-    ${lastCommit ? `<div class="dim">last: ${lastCommit.short} ${esc(lastCommit.subject)}</div>` : ''}`
+    <div>${esc(file.lang)} · ${locAt(file, state.k, count)} lines · ${file.events.length} commits</div>
+    <div class="${st === 'clean' ? 'dim' : st === 'deleted' ? 'del' : st === 'modified' ? 'mod' : 'add'}">${esc(st.toUpperCase())}</div>
+    ${extra}
+    ${lastCommit ? `<div class="dim">last: ${esc(lastCommit.short)} ${esc(lastCommit.subject)}</div>` : ''}`
 }
 
 // Phone layout: the dock's buttons open one popover (views, files, camera, legend) at a time, and
@@ -1201,42 +1636,98 @@ function buildButtons() {
 
 function refreshHud() {
   const k = state.k
+  const rd = state.rangeDelta
   const dirty = files.filter((f) => f.cur && f.cur.status !== 'clean').length
   const historyNote = model.data.truncated ? ` · last ${count} commits` : ''
   const treeNote = model.data.treeTruncated ? ' · tree truncated' : ''
   $('repo-meta').textContent = `${model.data.repo} @ ${model.data.branch} · ${model.data.head} · ${files.length} files${historyNote}${treeNote}${dirty ? ` · ${dirty} dirty` : ''}`
 
+  const pinBtn = $('pin-base')
+  const wholePrBtn = $('whole-pr')
+  const rangeBadge = $('range-badge')
+  const rangeHighlight = $('range-highlight')
+  const pinMarker = $('pin-marker')
+
+  const prTargetB = count > 1 ? count - 1 : count
+  wholePrBtn.hidden = !model.data.pull || count === 0
+  wholePrBtn.classList.toggle('active', !!rd && state.compareBase === 0 && state.k === prTargetB)
+  pinBtn.classList.toggle('active', rd !== null)
+
   const info = $('commit-info')
-  if (k >= count) {
-    info.innerHTML = `<b>WORKTREE</b> uncommitted changes vs HEAD — ${dirty} file${dirty === 1 ? '' : 's'}`
+  if (rd) {
+    const shortA = stopLabel(rd.fromIndex)
+    const shortB = stopLabel(rd.toIndex)
+    rangeBadge.hidden = false
+    $('range-label').textContent = `${shortA} → ${shortB}`
+
+    const pct = (idx) => (count > 0 ? (idx / count) * 100 : 0)
+    const pinPct = pct(state.compareBase)
+    pinMarker.hidden = false
+    pinMarker.style.left = `calc(${pinPct}% + ${8 - (pinPct / 100) * 16}px)`
+
+    const leftPct = pct(rd.fromIndex)
+    const rightPct = pct(rd.toIndex)
+    rangeHighlight.hidden = false
+    rangeHighlight.style.left = `calc(${leftPct}% + ${8 - (leftPct / 100) * 16}px)`
+    rangeHighlight.style.width = `max(2px, calc(${rightPct - leftPct}% - ${((rightPct - leftPct) / 100) * 16}px))`
+
+    const s = rd.summary
+    const parts = [
+      s.added && `<span class="add">+${s.added} added</span>`,
+      s.grew && `<span class="grew">↑${s.grew} grew</span>`,
+      s.shrank && `<span class="shrank">↓${s.shrank} shrank</span>`,
+      s.modified && `<span class="mod">~${s.modified} mod</span>`,
+      s.deleted && `<span class="del">−${s.deleted} del</span>`,
+    ].filter(Boolean)
+    const deltaCls = s.totalDeltaLoc > 0 ? 'add' : s.totalDeltaLoc < 0 ? 'del' : 'dim'
+    info.innerHTML = parts.length
+      ? `<b>DELTA</b> ${parts.join(' · ')} <span class="dim">·</span> <span class="${deltaCls}">${fmtSigned(s.totalDeltaLoc)} LOC</span>`
+      : `<b>DELTA</b> <span class="dim">no changes between ${esc(shortA)} and ${esc(shortB)}</span>`
   } else {
-    const c = commits[k]
-    const add = c.files.reduce((s, f) => s + f.add, 0)
-    const del = c.files.reduce((s, f) => s + f.del, 0)
-    info.innerHTML = `<b>${esc(c.short)}</b> ${esc(c.subject)} <span class="dim">— ${esc(c.author)} ${esc(c.date.slice(0, 10))} · ${c.files.length} files <span class="add">+${add}</span> <span class="del">−${del}</span></span>`
+    rangeBadge.hidden = true
+    rangeHighlight.hidden = true
+    pinMarker.hidden = true
+    if (k >= count) {
+      info.innerHTML = `<b>WORKTREE</b> uncommitted changes vs HEAD — ${dirty} file${dirty === 1 ? '' : 's'}`
+    } else {
+      const c = commits[k]
+      const add = c.files.reduce((s, f) => s + f.add, 0)
+      const del = c.files.reduce((s, f) => s + f.del, 0)
+      info.innerHTML = `<b>${esc(c.short)}</b> ${esc(c.subject)} <span class="dim">— ${esc(c.author)} ${esc(c.date.slice(0, 10))} · ${c.files.length} files <span class="add">+${add}</span> <span class="del">−${del}</span></span>`
+    }
   }
   renderTree()
   renderLegend()
+  renderCyclesPanel()
 }
 
 const CHANGE_TAGS = { added: '+', untracked: '?', modified: '~', staged: '●', deleted: '−' }
 const CHANGE_CLASSES = { added: 'add', untracked: 'new', modified: 'mod', staged: 'add', deleted: 'del' }
-const isChanged = (f) => f.st in CHANGE_TAGS
+const DELTA_TAGS = { added: '+', grew: '↑', shrank: '↓', modified: '~', deleted: '−' }
+const DELTA_CLASSES = { added: 'add', grew: 'grew', shrank: 'shrank', modified: 'mod', deleted: 'del', unchanged: 'dim', absent: 'dim' }
+const isChanged = (f) => (state.rangeDelta ? f.st in DELTA_TAGS : f.st in CHANGE_TAGS)
 const isOpen = (path) => state.open.get(path) ?? state.changedOnly
 
 // Folder tree rooted at the focused folder. Each folder row rolls up what changed beneath it at the
-// current commit; clicking its name focuses it, the caret only expands it.
+// current commit (or across the active A..B range); clicking its name focuses it, the caret only expands it.
 function renderTree() {
   const k = state.k
+  const rd = state.rangeDelta
   const tally = new Map()
   const countNode = (node) => {
     const t = { add: 0, mod: 0, del: 0, files: 0 }
     node.files.forEach((f) => {
       if (!f.exists) return
       t.files++
-      if (f.st === 'added' || f.st === 'untracked') t.add++
-      else if (f.st === 'modified' || f.st === 'staged') t.mod++
-      else if (f.st === 'deleted') t.del++
+      if (rd) {
+        if (f.st === 'added') t.add++
+        else if (f.st === 'grew' || f.st === 'shrank' || f.st === 'modified') t.mod++
+        else if (f.st === 'deleted') t.del++
+      } else {
+        if (f.st === 'added' || f.st === 'untracked') t.add++
+        else if (f.st === 'modified' || f.st === 'staged') t.mod++
+        else if (f.st === 'deleted') t.del++
+      }
     })
     node.children.forEach((child) => {
       const c = countNode(child)
@@ -1272,17 +1763,37 @@ function renderTree() {
       .filter((f) => f.exists && (!state.changedOnly || isChanged(f)))
       .sort((a, b) => a.name.localeCompare(b.name))
       .forEach((f) => {
-        const ev = f.events.find((e) => e.commit === k)
-        const delta = ev ? `<span class="add">+${ev.add}</span> <span class="del">−${ev.del}</span>` : ''
+        let delta = ''
+        let tagChar = ''
+        let tagCls = ''
+        if (rd && f.delta) {
+          const fd = f.delta
+          tagChar = DELTA_TAGS[fd.status] ?? ''
+          tagCls = DELTA_CLASSES[fd.status] ?? ''
+          if (fd.addedLines || fd.deletedLines) {
+            delta = `<span class="add">+${fd.addedLines}</span> <span class="del">−${fd.deletedLines}</span>`
+          } else if (fd.deltaLoc !== 0) {
+            delta = `<span class="${fd.deltaLoc > 0 ? 'add' : 'del'}">${fmtSigned(fd.deltaLoc)}</span>`
+          } else if (fd.dirtyInWorktree) {
+            delta = '<span class="mod">WT</span>'
+          }
+        } else {
+          const ev = f.events.find((e) => e.commit === k)
+          delta = ev ? `<span class="add">+${ev.add}</span> <span class="del">−${ev.del}</span>` : ''
+          tagChar = CHANGE_TAGS[f.st] ?? ''
+          tagCls = CHANGE_CLASSES[f.st] ?? ''
+        }
         const sel = f === state.selected ? ' sel' : ''
         rows.push(
-          `<div class="tree-row file${sel}" data-path="${esc(f.path)}" style="--depth:${depth}"><span class="tag ${CHANGE_CLASSES[f.st] ?? ''}">${CHANGE_TAGS[f.st] ?? ''}</span><span class="nm">${esc(f.name)}</span><span class="dl">${delta}</span></div>`,
+          `<div class="tree-row file${sel}" data-path="${esc(f.path)}" style="--depth:${depth}"><span class="tag ${tagCls}">${tagChar}</span><span class="nm">${esc(f.name)}</span><span class="dl">${delta}</span></div>`,
         )
       })
   }
   walk(root, 0)
 
-  $('tree-title').textContent = `${k >= count ? 'WORKTREE' : commits[k].short} · ${changed} changed`
+  $('tree-title').textContent = rd
+    ? `${stopLabel(rd.fromIndex)} → ${stopLabel(rd.toIndex)} · ${changed} changed`
+    : `${k >= count ? 'WORKTREE' : commits[k].short} · ${changed} changed`
   $('tree-filter').classList.toggle('active', state.changedOnly)
   const parts = state.focus ? state.focus.split('/') : []
   const crumbs = [['', `⌂ ${repoName.split('/').at(-1)}`], ...parts.map((p, i) => [parts.slice(0, i + 1).join('/'), p])]
@@ -1318,38 +1829,123 @@ $('tree-filter').onclick = () => {
 }
 
 function renderLegend() {
-  const items =
-    state.lens === 'change'
-      ? [
-          ['added / untracked', theme.stateColors.added],
-          ['modified', theme.stateColors.modified],
-          ['deleted', theme.stateColors.deleted],
-          ['staged', theme.stateColors.staged],
-          ['untouched', theme.stateColors.clean],
-        ]
-      : state.lens === 'language'
-        ? Object.entries(theme.langColors)
-            .filter(([l]) => files.some((f) => f.lang === l))
-            .map(([l, c]) => [l, c])
-        : state.lens === 'churn'
-          ? [
-              ['quiet', theme.churnStops[0]],
-              ['active', theme.churnStops[2]],
-              ['hot', theme.churnStops[4]],
-            ]
-          : [
-              ['stale', theme.ageStops[0]],
-              ['recent', theme.ageStops[2]],
-              ['just moved', theme.ageStops[4]],
-            ]
+  const el = $('hud-legend')
+  const rd = state.rangeDelta
   const extra =
     state.view === 'strata'
       ? '<div class="dim">slab height = lines changed; slab hue = commit</div>'
       : state.view === 'graph'
         ? '<div class="dim">node size = lines · edge brightens toward the imported file</div>'
         : '<div class="dim">height = lines · footprint = share of its folder</div>'
-  $('hud-legend').innerHTML =
-    items.map(([label, color]) => `<div><i style="color:${color}"></i>${esc(label)}</div>`).join('') + extra
+
+  if (state.lens === 'ownership') {
+    const topAuthors = model.authors.slice(0, 10)
+    const activeMuted = state.mutedAuthors.size > 0
+    const exposedCount = activeMuted ? files.filter((f) => f.exists && f.offboardExposed).length : 0
+    const totalExisting = files.filter((f) => f.exists).length
+    const banner = activeMuted
+      ? `<div class="legend-offboard"><i style="color:${theme.offboardingExposed}"></i><span class="offboard-msg"><b>${exposedCount}</b> / ${totalExisting} exposed</span><button type="button" id="offboard-clear" class="chip">CLEAR</button></div>`
+      : `<div class="legend-hint">click author to simulate offboarding</div>`
+    const rows = topAuthors
+      .map((a) => {
+        const color = authorColor(theme, a.colorIndex)
+        const muted = state.mutedAuthors.has(a.name)
+        return `<button type="button" class="legend-author${muted ? ' muted' : ''}" data-author="${esc(a.name)}" title="${muted ? 'restore ' : 'offboard '}${esc(a.name)}"><i style="color:${color}"></i><span class="nm">${esc(a.name)}</span><span class="cnt">${muted ? 'OFF' : `${a.fileCount}f`}</span></button>`
+      })
+      .join('')
+    const overflow =
+      model.authors.length > topAuthors.length
+        ? `<div><i style="color:${theme.authorOverflow}"></i>+${model.authors.length - topAuthors.length} other authors</div>`
+        : ''
+    el.innerHTML =
+      banner +
+      (rows || '<div class="dim">no contributor history</div>') +
+      overflow +
+      extra
+    el.querySelectorAll('.legend-author').forEach((btn) => {
+      btn.onclick = () => {
+        const name = btn.dataset.author
+        if (!name) return
+        if (state.mutedAuthors.has(name)) state.mutedAuthors.delete(name)
+        else state.mutedAuthors.add(name)
+        applyState()
+        if (state.selected) renderPanel()
+      }
+    })
+    const clearBtn = $('offboard-clear')
+    if (clearBtn) {
+      clearBtn.onclick = () => {
+        state.mutedAuthors.clear()
+        applyState()
+        if (state.selected) renderPanel()
+      }
+    }
+    return
+  }
+
+  const items =
+    state.lens === 'change' && rd
+      ? [
+          ['added', theme.deltaColors.added, false],
+          ['grew (teal cap)', theme.deltaColors.grew, false],
+          ['shrank (red cap)', theme.deltaColors.shrank, false],
+          ['modified (same LOC)', theme.deltaColors.modified, false],
+          ['deleted (ghost)', theme.deltaColors.deleted, true],
+          ['unchanged', theme.deltaColors.unchanged, false],
+        ]
+      : state.lens === 'change'
+        ? [
+            ['added / untracked', theme.stateColors.added, false],
+            ['modified', theme.stateColors.modified, false],
+            ['deleted', theme.stateColors.deleted, false],
+            ['staged', theme.stateColors.staged, false],
+            ['untouched', theme.stateColors.clean, false],
+          ]
+        : state.lens === 'language'
+          ? Object.entries(theme.langColors)
+              .filter(([l]) => files.some((f) => f.lang === l))
+              .map(([l, c]) => [l, c, false])
+          : state.lens === 'churn'
+            ? [
+                ['quiet', theme.churnStops[0], false],
+                ['active', theme.churnStops[2], false],
+                ['hot', theme.churnStops[4], false],
+              ]
+            : state.lens === 'busfactor'
+              ? [
+                  ['shared / low', theme.busFactorStops[0], false],
+                  ['moderate', theme.busFactorStops[2], false],
+                  ['elevated', theme.busFactorStops[3], false],
+                  ['high solo risk', theme.busFactorStops[4], false],
+                ]
+              : [
+                  ['stale', theme.ageStops[0], false],
+                  ['recent', theme.ageStops[2], false],
+                  ['just moved', theme.ageStops[4], false],
+                ]
+  const overlayItems = []
+  if (state.showCycles) {
+    overlayItems.push(['import cycle', theme.cycleFill, false])
+  }
+  if (activeSceneBlast()) {
+    overlayItems.push(
+      ['blast hop 1', theme.blastStops[0], false],
+      ['blast hop 2', theme.blastStops[1], false],
+      ['blast hop 3', theme.blastStops[2], false],
+      ['blast hop 4+', theme.blastStops[3], false],
+    )
+  }
+  const allItems = [...overlayItems, ...items]
+  const couplingKey =
+    state.showCoupling && state.selected?.coupled?.some((c) => c.file.exists)
+      ? `<div class="legend-arc"><i class="dashed" style="color:${theme.arcCoupling}"></i>co-change bridge</div>`
+      : ''
+  el.innerHTML =
+    allItems
+      .map(([label, color, ghost]) => `<div><i${ghost ? ' class="ghost"' : ''} style="color:${color}"></i>${esc(label)}</div>`)
+      .join('') +
+    couplingKey +
+    extra
 }
 
 let flashLine = null
@@ -1360,7 +1956,47 @@ function renderPanel() {
   const add = file.events.reduce((s, e) => s + e.add, 0)
   const del = file.events.reduce((s, e) => s + e.del, 0)
   const authors = file.cur?.authors.join(', ') || '—'
-  $('panel-meta').innerHTML = `<span><b>${file.lang}</b></span><span><b>${file.cur?.loc ?? 0}</b> lines</span><span><b>${file.events.length}</b> commits</span><span><span class="add">+${add}</span> <span class="del">−${del}</span></span><span>${esc(authors)}</span>${file.cur && file.cur.status !== 'clean' ? `<span class="mod">${file.cur.status.toUpperCase()}</span>` : ''}${file.deleted ? '<span class="del">DELETED</span>' : ''}`
+  $('panel-meta').innerHTML = `<span><b>${esc(file.lang)}</b></span><span><b>${file.cur?.loc ?? 0}</b> lines</span><span><b>${file.events.length}</b> commits</span><span><span class="add">+${add}</span> <span class="del">−${del}</span></span><span>${esc(authors)}</span>${file.cur && file.cur.status !== 'clean' ? `<span class="mod">${esc(file.cur.status.toUpperCase())}</span>` : ''}${file.deleted ? '<span class="del">DELETED</span>' : ''}`
+
+  const panelDelta = $('panel-delta')
+  if (state.rangeDelta && file.delta) {
+    const rd = state.rangeDelta
+    const fd = file.delta
+    const stCls = DELTA_CLASSES[fd.status] ?? 'dim'
+    const deltaCls = fd.deltaLoc > 0 ? 'add' : fd.deltaLoc < 0 ? 'del' : 'dim'
+    const commitRows = fd.touchingCommits
+      .map((idx) => {
+        const c = commits[idx]
+        const ev = file.events.find((e) => e.commit === idx)
+        const churn = ev ? `<span class="add">+${ev.add}</span> <span class="del">−${ev.del}</span>` : ''
+        return `<button class="delta-commit" data-commit="${idx}"><span class="sha">${esc(c.short)}</span><span class="sub">${esc(c.subject)}</span><span class="dl">${churn}</span></button>`
+      })
+      .join('')
+    const wtRow = fd.dirtyInWorktree
+      ? `<button class="delta-commit" data-commit="${count}"><span class="sha">WT</span><span class="sub">uncommitted (${esc(file.cur?.status ?? 'modified')})</span><span class="dl mod">${file.cur?.dirtyLines.length ?? 0}L</span></button>`
+      : ''
+    panelDelta.hidden = false
+    panelDelta.innerHTML = `<div class="delta-head">
+        <span class="delta-range"><b>${esc(stopLabel(rd.fromIndex))} → ${esc(stopLabel(rd.toIndex))}</b></span>
+        <span class="delta-pill ${stCls}">${esc(fd.status.toUpperCase())}</span>
+        <span>${fd.locA} → ${fd.locB} LOC (<span class="${deltaCls}">${fmtSigned(fd.deltaLoc)}</span>)</span>
+        <span><span class="add">+${fd.addedLines}</span> / <span class="del">−${fd.deletedLines}</span></span>
+      </div>
+      ${commitRows || wtRow ? `<div class="delta-commits">${commitRows}${wtRow}</div>` : '<div class="dim delta-empty">No commits touched this file in range.</div>'}`
+    panelDelta.querySelectorAll('.delta-commit[data-commit]').forEach((btn) => {
+      btn.onclick = () => {
+        state.tab = 'history'
+        state.historyFocusCommit = Number(btn.dataset.commit)
+        renderPanel()
+      }
+    })
+  } else {
+    panelDelta.hidden = true
+    panelDelta.innerHTML = ''
+  }
+  renderPanelOwnership(file)
+  renderBlastBar(file)
+  renderCoupledSection(file)
   document.querySelectorAll('#panel-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab))
   const body = $('panel-body')
   // Markdown files get a READ tab (rendered, with the diff marked). Opening one lands there; the
@@ -1377,6 +2013,105 @@ function renderPanel() {
   else if (state.tab === 'code') body.replaceChildren(codeView(file))
   else if (state.tab === 'history') body.replaceChildren(historyView(file))
   else body.replaceChildren(symbolsView(file))
+}
+
+function renderCoupledSection(file) {
+  const details = $('panel-coupling')
+  const summary = $('panel-coupling-summary')
+  const list = $('panel-coupling-list')
+  const coupled = file.coupled ?? []
+  const hiddenCount = coupled.filter((c) => !c.hasStaticImport).length
+  details.open = state.couplingOpen !== null ? state.couplingOpen : coupled.length > 0 && !phoneMq.matches
+  summary.innerHTML =
+    `<span>COUPLED FILES (${coupled.length})</span>` +
+    (hiddenCount ? `<span class="coupling-badge hidden">${hiddenCount} hidden</span>` : '')
+  summary.onclick = () => {
+    // Runs before <details> toggles its open attribute, so record the upcoming state.
+    state.couplingOpen = !details.open
+  }
+  if (!coupled.length) {
+    list.innerHTML = '<div class="coupling-empty dim">No strongly coupled files (≥3 shared commits, ≥40% co-change).</div>'
+    return
+  }
+  list.innerHTML = coupled
+    .map((c) => {
+      const pct = Math.round(c.ratio * 100)
+      const jaccardPct = Math.round(c.jaccard * 100)
+      const badge = !c.hasStaticImport
+        ? '<span class="coupling-badge hidden" title="Co-changes without a static import">HIDDEN</span>'
+        : '<span class="coupling-badge static" title="Also statically imported">IMPORT</span>'
+      const gone = c.file.deleted ? ' gone' : ''
+      const tip = `${c.path} — ${c.sharedCommits} shared commits (${pct}% co-change, ${jaccardPct}% Jaccard)`
+      return `<div class="coupling-row${gone}" data-path="${esc(c.path)}" title="${esc(tip)}"><span class="coupling-path">${esc(c.path)}</span>${badge}<span class="coupling-stats">${c.sharedCommits}c · ${pct}%</span></div>`
+    })
+    .join('')
+  list.querySelectorAll('.coupling-row').forEach((row) => {
+    row.onclick = () => {
+      const target = model.byPath.get(row.dataset.path)
+      if (target) select(target, { focus: true })
+    }
+  })
+}
+
+function renderBlastBar(file) {
+  const bar = $('panel-blast')
+  const blast = computeBlastRadius(model, file.path, state.blastDepth)
+  const shadingOn = !!activeSceneBlast()
+  const inCycle = cycles.files.has(file.path)
+  const depthBtns = BLAST_DEPTHS.map((d) => {
+    const active = state.blastDepth === d.value ? ' active' : ''
+    const key = d.value === Infinity ? 'all' : String(d.value)
+    return `<button class="chip blast-depth${active}" data-blast-depth="${key}" title="blast radius depth: ${d.label}">${d.label}</button>`
+  }).join('')
+  const filesWord = blast.fileCount === 1 ? 'file' : 'files'
+  const districtsWord = blast.districtCount === 1 ? 'district' : 'districts'
+  bar.innerHTML = `<div class="blast-controls"><button class="chip ${shadingOn ? 'active' : ''}" id="blast-toggle" title="shade downstream towers by hop distance">BLAST</button>${depthBtns}${inCycle ? '<button class="cycle-pill" id="blast-cycle-pill" title="this file is part of a circular import cycle — click to highlight">CYCLE</button>' : ''}</div><div class="blast-reach">Reaches <b>${blast.fileCount}</b> ${filesWord} · <b>${blast.districtCount}</b> ${districtsWord}</div>`
+  $('blast-toggle').onclick = toggleBlast
+  bar.querySelectorAll('[data-blast-depth]').forEach((b) => {
+    b.onclick = () => setBlastDepth(b.dataset.blastDepth === 'all' ? Infinity : Number(b.dataset.blastDepth))
+  })
+  const pill = $('blast-cycle-pill')
+  if (pill) pill.onclick = () => toggleCycles(true)
+}
+
+function renderPanelOwnership(file) {
+  const el = $('panel-ownership')
+  const own = file.ownership
+  if (!own || !own.shares.length) {
+    el.hidden = true
+    el.innerHTML = ''
+    return
+  }
+  el.hidden = false
+  const impact = state.mutedAuthors.size > 0 ? offboardingImpact(file, state.mutedAuthors) : null
+  const riskPct = Math.round(own.busFactorRisk * 100)
+  const riskBadge = `<span class="own-badge">RISK ${riskPct}%</span>`
+  const srcBadge = `<span class="own-badge dim">${own.source.toUpperCase()}</span>`
+  const expBadge =
+    impact && impact.exposed
+      ? `<span class="own-badge exposed">EXPOSED · ${Math.round(impact.lostShare * 100)}% LOST</span>`
+      : ''
+  const barSegs = own.shares
+    .map((s) => {
+      const color = colorForAuthor(s.author)
+      const pct = (s.share * 100).toFixed(1)
+      return `<span class="own-seg" style="width:${pct}%;background:${color}" title="${esc(s.author)}: ${Math.round(s.share * 100)}%"></span>`
+    })
+    .join('')
+  const unit = own.source === 'blame' ? 'L' : 'Δ'
+  const shown = own.shares.slice(0, 5)
+  const rows = shown
+    .map((s) => {
+      const color = colorForAuthor(s.author)
+      const muted = state.mutedAuthors.has(s.author)
+      return `<div class="own-row${muted ? ' muted' : ''}"><i style="color:${color}"></i><span class="nm">${esc(s.author)}</span><span class="pct">${Math.round(s.share * 100)}%</span><span class="cnt dim">${s.count}${unit}</span></div>`
+    })
+    .join('')
+  const rest =
+    own.shares.length > shown.length
+      ? `<div class="own-row dim">+${own.shares.length - shown.length} more contributors</div>`
+      : ''
+  el.innerHTML = `<div class="own-head"><span class="own-title">OWNERSHIP</span>${srcBadge}${riskBadge}${expBadge}</div><div class="own-bar">${barSegs}</div><div class="own-list">${rows}${rest}</div>`
 }
 
 // Rendered markdown with changes marked. Patch source: the PR's whole diff when this is a PR load
@@ -1511,17 +2246,30 @@ function patchHtml(patch) {
 
 function historyView(file) {
   const wrap = document.createElement('div')
+  const rd = state.rangeDelta
+  const maxRangeCommit = rd ? Math.min(rd.toIndex, count - 1) : -1
+  const openCommit = rd && state.historyFocusCommit != null ? state.historyFocusCommit : state.k
   const rows = [...file.events].reverse().map((ev) => {
     const c = commits[ev.commit]
-    const open = ev.commit === state.k
-    return `<div class="list-row ${open ? 'sel' : ''}" data-commit="${ev.commit}"><span class="sha">${esc(c.short)}</span><span class="sub">${esc(c.subject)}<div class="dim">${esc(c.author)} · ${esc(c.date.slice(0, 10))}</div></span><span><span class="add">+${ev.add}</span> <span class="del">−${ev.del}</span></span></div>${open ? patchHtml(ev.patch.patch + (ev.patch.truncated ? '\n… truncated' : '')) : ''}`
+    const inRange = !!rd && ev.commit > rd.fromIndex && ev.commit <= maxRangeCommit
+    const open = ev.commit === openCommit
+    return `<div class="list-row ${open ? 'sel' : ''} ${inRange ? 'in-range' : ''}" data-commit="${ev.commit}"><span class="sha">${esc(c.short)}</span><span class="sub">${esc(c.subject)}<div class="dim">${esc(c.author)} · ${esc(c.date.slice(0, 10))}</div></span><span><span class="add">+${ev.add}</span> <span class="del">−${ev.del}</span></span></div>${open ? patchHtml(ev.patch.patch + (ev.patch.truncated ? '\n… truncated' : '')) : ''}`
   })
   if (file.cur && file.cur.status !== 'clean') {
-    rows.unshift(`<div class="list-row ${state.k >= count ? 'sel' : ''}" data-commit="${count}"><span class="sha">WT</span><span class="sub">uncommitted — ${file.cur.status}</span><span class="mod">${file.cur.dirtyLines.length} lines</span></div>`)
+    const wtInRange = !!rd && rd.toIndex === count && rd.fromIndex < count
+    rows.unshift(`<div class="list-row ${openCommit >= count ? 'sel' : ''} ${wtInRange ? 'in-range' : ''}" data-commit="${count}"><span class="sha">WT</span><span class="sub">uncommitted — ${esc(file.cur.status)}</span><span class="mod">${file.cur.dirtyLines.length} lines</span></div>`)
   }
   wrap.innerHTML = rows.join('') || '<div class="list-row dim">No history.</div>'
   wrap.querySelectorAll('.list-row[data-commit]').forEach((row) => {
-    row.onclick = () => setCommit(Number(row.dataset.commit))
+    row.onclick = () => {
+      const idx = Number(row.dataset.commit)
+      if (state.rangeDelta) {
+        state.historyFocusCommit = idx
+        renderPanel()
+      } else {
+        setCommit(idx)
+      }
+    }
   })
   return wrap
 }
@@ -1529,10 +2277,24 @@ function historyView(file) {
 function symbolsView(file) {
   const wrap = document.createElement('div')
   const symbols = file.cur?.symbols ?? []
-  wrap.innerHTML =
+  const blast = computeBlastRadius(model, file.path, state.blastDepth)
+  const symHtml =
     symbols
       .map((s) => `<div class="list-row symrow" style="--depth:${s.parent ? 1 : 0}" data-line="${s.line}"><span class="symkind">${s.kind}</span><span class="sub">${esc(s.name)}</span><span class="dim">${s.line}${s.end ? `–${s.end}` : ''}</span></div>`)
       .join('') || '<div class="list-row dim">No symbols parsed for this file type.</div>'
+  const downstream = [...blast.distances.entries()].sort((a, b) =>
+    a[1] !== b[1] ? a[1] - b[1] : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
+  )
+  const blastHtml = downstream.length
+    ? `<div class="blast-section-head">BLAST RADIUS (${downstream.length})</div>` +
+      downstream
+        .map(([p, hop]) => {
+          const cls = `h${Math.min(hop, 4)}`
+          return `<div class="list-row blast-dep-row" data-dep-path="${esc(p)}"><span class="blast-hop-badge ${cls}">H${hop}</span><span class="sub">${esc(p)}</span></div>`
+        })
+        .join('')
+    : ''
+  wrap.innerHTML = symHtml + blastHtml
   wrap.querySelectorAll('.symrow').forEach((row) => {
     row.onclick = () => {
       state.tab = 'code'
@@ -1543,6 +2305,12 @@ function symbolsView(file) {
       flashLine = tr
       tr?.classList.add('flash')
       setTimeout(() => tr?.classList.remove('flash'), 1800)
+    }
+  })
+  wrap.querySelectorAll('.blast-dep-row').forEach((row) => {
+    row.onclick = () => {
+      const target = model.byPath.get(row.dataset.depPath)
+      if (target) select(target, { focus: true })
     }
   })
   return wrap
@@ -1575,7 +2343,19 @@ function setPlaying(on) {
   }
 }
 $('play').onclick = () => setPlaying(!state.playing)
+$('pin-base').onclick = toggleCompareBase
+$('clear-compare').onclick = clearCompareBase
+$('whole-pr').onclick = compareWholePR
 $('fly-toggle').onclick = () => setFly(!state.fly)
+function setShowCoupling(on) {
+  state.showCoupling = on
+  $('coupling-toggle').classList.toggle('active', on)
+  rebuildLinks()
+  renderLegend()
+}
+$('coupling-toggle').onclick = () => setShowCoupling(!state.showCoupling)
+$('cycles-toggle').onclick = () => toggleCycles()
+$('cycles-close').onclick = () => toggleCycles(false)
 
 function toast(msg) {
   const el = $('toast')
@@ -1973,6 +2753,7 @@ window.addEventListener('keydown', (e) => {
     openSearch(true)
   } else if (key === '?') toggleKeys(true)
   else if (key === 'f') setFly(!state.fly)
+  else if (key === 'b') setShowCoupling(!state.showCoupling)
   else if (key === 'g') toggleGuide()
   else if (key === '[') stepGuide(-1)
   else if (key === ']') stepGuide(1)
@@ -1980,12 +2761,14 @@ window.addEventListener('keydown', (e) => {
   else if (key === '2') setView('graph')
   else if (key === '3') setView('strata')
   else if (key === 'l') setLens(LENSES[(LENSES.findIndex((l) => l.id === state.lens) + 1) % LENSES.length].id)
+  else if (key === 'c') toggleCycles()
   else if (key === 'arrowleft') setCommit(state.k - 1)
   else if (key === 'arrowright') setCommit(state.k + 1)
   else if (key === ' ') {
     e.preventDefault()
     setPlaying(!state.playing)
-  } else if (key === 'home') resetView()
+  } else if (key === 'p') toggleCompareBase()
+  else if (key === 'home') resetView()
   else if (key === 't') viewFrom('top')
   else if (key === 'i') viewFrom('iso')
   else if (key === '.') frameSelection()
@@ -2007,6 +2790,7 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight, false)
   labels.setSize(innerWidth, innerHeight)
   outlineMats.forEach((m) => m.resolution.set(innerWidth, innerHeight))
+  groups.links.children.forEach((o) => o.material?.resolution?.set(innerWidth, innerHeight))
   const aspect = innerWidth / innerHeight
   perspCamera.aspect = aspect
   orthoCamera.left = -ORTHO_HALF * aspect
@@ -2107,7 +2891,11 @@ function frame() {
       graphMoved = true
     }
 
-    const pulsing = state.lens === 'change' && ['modified', 'untracked', 'staged'].includes(file.st) && state.k >= count
+    const pulsing =
+      state.lens === 'change' &&
+      !state.rangeDelta &&
+      ['modified', 'untracked', 'staged'].includes(file.st) &&
+      state.k >= count
     const highlighted = file === state.selected || file === state.hovered
     file.mats.forEach(({ material, kind }) => {
       const base = material.userData.base ?? 1
@@ -2123,7 +2911,7 @@ function frame() {
     })
   })
   if (graphMoved) updateGraphEdges()
-  if (layoutMoved && state.selected) rebuildLinks()
+  if (layoutMoved && (state.selected || state.showCycles)) rebuildLinks()
 
   if (state.selected) {
     const file = state.selected
@@ -2208,6 +2996,7 @@ function applyTheme(nextTheme) {
   activeEdgeColor.set(theme.activeEdge)
   beam.material.color.set(theme.beam)
   applyState()
+  if (state.selected) renderPanelOwnership(state.selected)
 }
 onSchemeChange(applyTheme)
 

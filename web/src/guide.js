@@ -12,7 +12,7 @@ export const GUIDE_FILE = /^\.codemap\/guides\/[^/]+\.ya?ml$/
 export const GUIDE_MARKER = '<!-- codemap-guide -->'
 
 export const VIEWS = ['city', 'graph', 'strata']
-export const LENS_IDS = ['change', 'language', 'churn', 'age']
+export const LENS_IDS = ['change', 'language', 'churn', 'age', 'ownership', 'busfactor']
 export const CAMERAS = ['iso', 'top', 'front', 'side']
 
 const LIMITS = { bytes: 64 * 1024, steps: 40, focus: 12, title: 120, summary: 400, stepTitle: 100, note: 1200, path: 300 }

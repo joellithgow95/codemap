@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>CodeMap — isometric code towers on full-bleed drafting grid</title>
+
+  <!-- Full-bleed off-white drafting paper so macOS supplies the native squircle mask -->
+  <rect x="0" y="0" width="1024" height="1024" fill="#f8f8f8"/>
+
+  <!-- Full-bleed faint coral drafting grid (JRLGrid aesthetic) -->
+  <g fill="#ff6b6b" opacity="0.16">
+    <rect x="96" y="0" width="3" height="1024"/>
+    <rect x="192" y="0" width="3" height="1024"/>
+    <rect x="288" y="0" width="3" height="1024"/>
+    <rect x="384" y="0" width="3" height="1024"/>
+    <rect x="480" y="0" width="3" height="1024"/>
+    <rect x="576" y="0" width="3" height="1024"/>
+    <rect x="672" y="0" width="3" height="1024"/>
+    <rect x="768" y="0" width="3" height="1024"/>
+    <rect x="864" y="0" width="3" height="1024"/>
+    <rect x="960" y="0" width="3" height="1024"/>
+
+    <rect x="0" y="96" width="1024" height="3"/>
+    <rect x="0" y="192" width="1024" height="3"/>
+    <rect x="0" y="288" width="1024" height="3"/>
+    <rect x="0" y="384" width="1024" height="3"/>
+    <rect x="0" y="480" width="1024" height="3"/>
+    <rect x="0" y="576" width="1024" height="3"/>
+    <rect x="0" y="672" width="1024" height="3"/>
+    <rect x="0" y="768" width="1024" height="3"/>
+    <rect x="0" y="864" width="1024" height="3"/>
+    <rect x="0" y="960" width="1024" height="3"/>
+  </g>
+
+  <!-- Isometric 4-tower architectural maquette scaled cleanly into the Dock tile -->
+  <g transform="translate(512 536) scale(1.28) translate(-495 -490)">
+    <!-- District baseplate hard offset shadow -->
+    <polygon points="510,430 796,595 796,628 510,793 224,628 224,595" fill="#111111" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+
+    <!-- District baseplate slab -->
+    <polygon points="204,573 490,738 490,771 204,606" fill="#d8d8d8" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="776,573 490,738 490,771 776,606" fill="#bdbdbd" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="490,408 776,573 490,738 204,573" fill="#ededed" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+
+    <!-- District street dividers on baseplate -->
+    <line x1="633" y1="490.5" x2="347" y2="655.5" stroke="#111111" stroke-width="10" stroke-linecap="round"/>
+    <line x1="347" y1="490.5" x2="633" y2="655.5" stroke="#111111" stroke-width="10" stroke-linecap="round"/>
+
+    <!-- Tower 1 (Back): Coral hero skyscraper -->
+    <polygon points="391.2,240 490,297 490,555 391.2,498" fill="#ff6b6b" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="588.8,240 490,297 490,555 588.8,498" fill="#d94848" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="490,183 588.8,240 490,297 391.2,240" fill="#ff8f8f" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+
+    <!-- Tower 1 stepped crown -->
+    <polygon points="432.8,207 490,240 490,273 432.8,240" fill="#ff6b6b" stroke="#111111" stroke-width="14" stroke-linejoin="round"/>
+    <polygon points="547.2,207 490,240 490,273 547.2,240" fill="#d94848" stroke="#111111" stroke-width="14" stroke-linejoin="round"/>
+    <polygon points="490,174 547.2,207 490,240 432.8,207" fill="#ff8f8f" stroke="#111111" stroke-width="14" stroke-linejoin="round"/>
+
+    <!-- Tower 2 (Right): Teal mid-tall tower -->
+    <polygon points="531.6,381 625.2,435 625.2,627 531.6,573" fill="#4ecdc4" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="713.6,384 625.2,435 625.2,627 713.6,576" fill="#2ea39b" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="620,330 713.6,384 625.2,435 531.6,381" fill="#7ee3dc" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+
+    <!-- Tower 3 (Left): Yellow medium tower -->
+    <polygon points="266.4,429 360,483 360,627 266.4,573" fill="#ffe66d" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="451,430.5 360,483 360,627 451,574.5" fill="#e0be32" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="357.4,376.5 451,430.5 360,483 266.4,429" fill="#fff2a6" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+
+    <!-- Tower 4 (Front): Crisp paper pavilion -->
+    <polygon points="399,562.5 490,615 490,702 399,649.5" fill="#f7f7f7" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="581,562.5 490,615 490,702 581,649.5" fill="#dcdcdc" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="490,510 581,562.5 490,615 399,562.5" fill="#ffffff" stroke="#111111" stroke-width="16" stroke-linejoin="round"/>
+  </g>
+</svg>
